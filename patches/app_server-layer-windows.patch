@@ -1,3 +1,23 @@
+diff --git a/src/servers/app/AppServer.cpp b/src/servers/app/AppServer.cpp
+index 786552ab..f2e3ef46 100644
+--- a/src/servers/app/AppServer.cpp
++++ b/src/servers/app/AppServer.cpp
+@@ -11,6 +11,7 @@
+  */
+ 
+ 
++#include "LayerWindow.h"
+ #include "AppServer.h"
+ 
+ #include <errno.h>
+@@ -477,6 +478,7 @@ main(int argc, char** argv)
+ 	status_t status;
+ 	AppServer* server = new AppServer(&status);
+ 	if (status == B_OK) {
++		composite_announce();
+ 		if (pipe2(sSignalPipe, O_CLOEXEC) == 0) {
+ 			resume_thread(spawn_thread(signal_thread, "signals",
+ 				B_LOW_PRIORITY, NULL));
 diff --git a/src/servers/app/CMakeLists.txt b/src/servers/app/CMakeLists.txt
 index 7f75df4e..9c0e82e1 100644
 --- a/src/servers/app/CMakeLists.txt
@@ -11,7 +31,7 @@ index 7f75df4e..9c0e82e1 100644
  		PictureBoundingBoxPlayer.cpp
  		ProfileMessageSupport.cpp
 diff --git a/src/servers/app/Desktop.cpp b/src/servers/app/Desktop.cpp
-index 2e8f204c..97fe8496 100644
+index 2e8f204c..b1e16e9c 100644
 --- a/src/servers/app/Desktop.cpp
 +++ b/src/servers/app/Desktop.cpp
 @@ -33,6 +33,7 @@
@@ -120,7 +140,7 @@ index 2e8f204c..97fe8496 100644
  /*!	Updates the workspaces of all subset windows with regard to the
  	specified window.
  	If newIndex is not -1, it will move all subset windows that belong to
-@@ -4871,9 +4931,31 @@ Desktop::_RebuildClippingForAllWindows(BRegion& stillAvailableOnScreen)
+@@ -4871,9 +4931,32 @@ Desktop::_RebuildClippingForAllWindows(BRegion& stillAvailableOnScreen)
  			}
  
  			// that windows region is not available on screen anymore
@@ -149,11 +169,12 @@ index 2e8f204c..97fe8496 100644
 +		layers.insert(layers.begin(), layer);
 +	}
 +	if (HWInterface() != NULL)
++		composite_stats_add(kStatLayers, layers.size());
 +		HWInterface()->SetCompositeLayers(layers);
  }
  
  
-@@ -4883,7 +4965,9 @@ Desktop::_TriggerWindowRedrawing(BRegion& dirtyRegion, BRegion& exposeRegion)
+@@ -4883,7 +4966,9 @@ Desktop::_TriggerWindowRedrawing(BRegion& dirtyRegion, BRegion& exposeRegion)
  	// send redraw messages to all windows intersecting the dirty region
  	for (Window* window = CurrentWindows().LastWindow(); window != NULL;
  			window = window->PreviousWindow(fCurrentWorkspace)) {
@@ -164,7 +185,7 @@ index 2e8f204c..97fe8496 100644
  			&& dirtyRegion.Intersects(window->VisibleRegion().Frame()))
  			window->ProcessDirtyRegion(dirtyRegion, exposeRegion);
  	}
-@@ -4947,10 +5031,12 @@ Desktop::RebuildAndRedrawAfterWindowChange(Window* changedWindow,
+@@ -4947,10 +5032,12 @@ Desktop::RebuildAndRedrawAfterWindowChange(Window* changedWindow,
  			}
  
  			// that windows region is not available on screen anymore
@@ -193,10 +214,10 @@ index 38cc2102..c5188089 100644
  			void				_SetBackground(BRegion& background);
 diff --git a/src/servers/app/LayerWindow.cpp b/src/servers/app/LayerWindow.cpp
 new file mode 100644
-index 00000000..370551ea
+index 00000000..03c79ee9
 --- /dev/null
 +++ b/src/servers/app/LayerWindow.cpp
-@@ -0,0 +1,293 @@
+@@ -0,0 +1,461 @@
 +/*
 + * Prototype: transparent ("layer") windows for the stateless V\OS app_server. See LayerWindow.h.
 + */
@@ -253,6 +274,167 @@ index 00000000..370551ea
 +			enabled == 1 ? "enabled" : "disabled");
 +	}
 +	return enabled == 1;
++}
++
++
++static char sAnnouncePath[96];
++
++
++static void
++composite_unannounce()
++{
++	if (sAnnouncePath[0] != '\0')
++		unlink(sAnnouncePath);
++}
++
++
++void
++composite_announce()
++{
++	if (!layer_windows_enabled())
++		return;
++	// the session's own runtime folder (app_server runs as the logged-in user), else /tmp
++	char path[96];
++	snprintf(path, sizeof(path), "/run/user/%d/vos-composite", (int)getuid());
++	FILE* f = fopen(path, "w");
++	if (f == NULL) {
++		snprintf(path, sizeof(path), "/tmp/vos-composite-%d", (int)getuid());
++		f = fopen(path, "w");
++	}
++	if (f == NULL)
++		return;
++	fprintf(f, "%d\n", (int)getpid());
++	fclose(f);
++	strlcpy(sAnnouncePath, path, sizeof(sAnnouncePath));
++	atexit(composite_unannounce);
++}
++
++
++// #pragma mark - performance log
++
++
++#include <atomic>
++#include <OS.h>
++
++namespace {
++
++struct Stat {
++	std::atomic<uint64> count{0}, total{0}, max{0}, slow{0};
++	void Add(uint64 v, uint64 slowAbove)
++	{
++		count++;
++		total += v;
++		uint64 m = max.load();
++		while (v > m && !max.compare_exchange_weak(m, v)) {}
++		if (v > slowAbove)
++			slow++;
++	}
++};
++
++Stat sBlend, sCursor, sPixels, sInval;
++std::atomic<uint64> sLayersMax{0}, sLayersNow{0}, sRealloc{0}, sReallocBytes{0};
++std::atomic<bigtime_t> sLastReport{0};
++
++uint64
++rss_mb()
++{
++	FILE* f = fopen("/proc/self/statm", "r");
++	if (f == NULL)
++		return 0;
++	unsigned long size = 0, res = 0;
++	if (fscanf(f, "%lu %lu", &size, &res) != 2)
++		res = 0;
++	fclose(f);
++	return (uint64)res * 4096 / (1024 * 1024);
++}
++
++void
++report(bigtime_t now, bigtime_t span)
++{
++	const uint64 bn = sBlend.count.exchange(0), bt = sBlend.total.exchange(0);
++	const uint64 bm = sBlend.max.exchange(0), bs = sBlend.slow.exchange(0);
++	const uint64 cn = sCursor.count.exchange(0), ct = sCursor.total.exchange(0);
++	const uint64 cm = sCursor.max.exchange(0), cs = sCursor.slow.exchange(0);
++	const uint64 pn = sPixels.count.exchange(0), pt = sPixels.total.exchange(0);
++	const uint64 in = sInval.count.exchange(0), it = sInval.total.exchange(0);
++	const uint64 rn = sRealloc.exchange(0), rb = sReallocBytes.exchange(0);
++	const uint64 lm = sLayersMax.exchange(0);
++	if (bn + cn + in + rn == 0)
++		return;
++	const double secs = span / 1000000.0;
++	fprintf(stderr, "[composite] stats %.0fs: blend %llu/s avg %lluus max %lluus slow(>4ms) %llu"
++		" | px/blend avg %llu | cursor %llu/s avg %lluus max %lluus slow(>2ms) %llu"
++		" | layers %llu (max %llu) | invalidations %llu/s avg %llu px | store reallocs %llu (%llu KB)"
++		" | rss %lluMB\n",
++		secs, (unsigned long long)(bn / secs), (unsigned long long)(bn ? bt / bn : 0),
++		(unsigned long long)bm, (unsigned long long)bs, (unsigned long long)(pn ? pt / pn : 0),
++		(unsigned long long)(cn / secs), (unsigned long long)(cn ? ct / cn : 0), (unsigned long long)cm,
++		(unsigned long long)cs, (unsigned long long)sLayersNow.load(), (unsigned long long)lm,
++		(unsigned long long)(in / secs), (unsigned long long)(in ? it / in : 0),
++		(unsigned long long)rn, (unsigned long long)(rb / 1024), (unsigned long long)rss_mb());
++	(void)now;
++}
++
++}	// namespace
++
++
++bool
++composite_stats_enabled()
++{
++	static int enabled = -1;
++	if (enabled < 0) {
++		const char* env = getenv("VOS_COMPOSITE_LOG");
++		enabled = ((env != NULL && env[0] == '1') || access("/etc/vos/composite.log", F_OK) == 0)
++			? 1 : 0;
++		if (enabled == 1)
++			fprintf(stderr, "[composite] performance log on (every 10 s while busy)\n");
++	}
++	return enabled == 1;
++}
++
++
++void
++composite_stats_add(composite_stat what, uint64 value)
++{
++	if (!composite_stats_enabled())
++		return;
++	switch (what) {
++		case kStatBlend:	sBlend.Add(value, 4000); break;
++		case kStatCursor:	sCursor.Add(value, 2000); break;
++		case kStatPixels:	sPixels.Add(value, ~0ULL); break;
++		case kStatInvalidate: sInval.Add(value, ~0ULL); break;
++		case kStatRealloc:	sRealloc++; sReallocBytes += value; break;
++		case kStatLayers:
++		{
++			sLayersNow = value;
++			uint64 m = sLayersMax.load();
++			while (value > m && !sLayersMax.compare_exchange_weak(m, value)) {}
++			break;
++		}
++	}
++	const bigtime_t now = system_time();
++	bigtime_t last = sLastReport.load();
++	if (last == 0) {
++		sLastReport.compare_exchange_strong(last, now);
++		return;
++	}
++	if (now - last >= 10000000 && sLastReport.compare_exchange_strong(last, now))
++		report(now, now - last);
++}
++
++
++CompositeTimer::CompositeTimer(composite_stat what)
++	:
++	fWhat(what),
++	fStart(composite_stats_enabled() ? system_time() : 0)
++{
++}
++
++
++CompositeTimer::~CompositeTimer()
++{
++	if (fStart != 0)
++		composite_stats_add(fWhat, (uint64)(system_time() - fStart));
 +}
 +
 +
@@ -346,6 +528,11 @@ index 00000000..370551ea
 +{
 +	if (fScreen == NULL || region.CountRects() == 0)
 +		return B_OK;
++	if (composite_stats_enabled()) {
++		const clipping_rect f = region.FrameInt();
++		composite_stats_add(kStatInvalidate,
++			(uint64)(f.right - f.left + 1) * (uint64)(f.bottom - f.top + 1));
++	}
 +	if (!fScreen->LockParallelAccess())
 +		return B_ERROR;
 +	status_t result = fScreen->InvalidateRegion(region);
@@ -436,8 +623,10 @@ index 00000000..370551ea
 +	// progress). A compositor that still reads the old store keeps it as well.
 +	std::shared_ptr<LayerStore> old = store;
 +	std::shared_ptr<LayerStore> fresh = store;
-+	if (resized)
++	if (resized) {
 +		fresh.reset(new(std::nothrow) LayerStore(width, height));
++		composite_stats_add(kStatRealloc, (uint64)width * height * 4);
++	}
 +	if (fresh == NULL || fresh->bits == NULL)
 +		return;
 +	if (hardware.LockExclusiveAccess()) {
@@ -492,10 +681,10 @@ index 00000000..370551ea
 +}
 diff --git a/src/servers/app/LayerWindow.h b/src/servers/app/LayerWindow.h
 new file mode 100644
-index 00000000..32f6c314
+index 00000000..420ca44e
 --- /dev/null
 +++ b/src/servers/app/LayerWindow.h
-@@ -0,0 +1,124 @@
+@@ -0,0 +1,148 @@
 +/*
 + * Prototype: transparent ("layer") windows for the stateless V\OS app_server.
 + *
@@ -521,6 +710,30 @@ index 00000000..32f6c314
 +static const uint32 kLayerWindowFlag = 0x80000000;
 +
 +bool layer_windows_enabled();
++
++// Says to clients that this app_server composites: /run/user/<uid>/vos-composite (else /tmp/vos-composite-<uid>)
++// holds its process id (hDesktop and the vos-compositor shim read it; a stale file names a process that is gone).
++void composite_announce();
++
++// Optional performance log (VOS_COMPOSITE_LOG=1 or the file /etc/vos/composite.log): one line to
++// stderr (the journal) every 10 s while there is activity. Costs nothing when off.
++bool composite_stats_enabled();
++enum composite_stat {
++	kStatBlend,			// one _BlendLayers pass: value = microseconds
++	kStatCursor,		// one _BlendCursor pass: value = microseconds
++	kStatPixels,		// pixels written by a blend pass
++	kStatLayers,		// layers published (value = count)
++	kStatInvalidate,	// layer invalidation: value = pixels
++	kStatRealloc		// layer store reallocated: value = bytes
++};
++void composite_stats_add(composite_stat what, uint64 value);
++
++struct CompositeTimer {
++	CompositeTimer(composite_stat what);
++	~CompositeTimer();
++	composite_stat	fWhat;
++	bigtime_t		fStart;
++};
 +
 +
 +// the pixels of one layer window
@@ -741,10 +954,18 @@ index 54352a85..135cb2ab 100644
  	virtual overlay_token		AcquireOverlayChannel();
  	virtual void				ReleaseOverlayChannel(overlay_token token);
 diff --git a/src/servers/app/drawing/interface/linux/drm/DrmHWInterface.cpp b/src/servers/app/drawing/interface/linux/drm/DrmHWInterface.cpp
-index dd477c48..05d83d42 100644
+index dd477c48..d2daeee4 100644
 --- a/src/servers/app/drawing/interface/linux/drm/DrmHWInterface.cpp
 +++ b/src/servers/app/drawing/interface/linux/drm/DrmHWInterface.cpp
-@@ -1444,6 +1444,9 @@ DrmHWInterface::_PresentOutputs()
+@@ -11,6 +11,7 @@
+ #include <BufferAllocator.h>
+ 
+ #include "ClientMemoryAllocator.h"
++#include "LayerWindow.h"
+ #include "DrmBuffer.h"
+ #include "DrmCompat.h"
+ #include "DrmFlipPolicy.h"
+@@ -1444,6 +1445,9 @@ DrmHWInterface::_PresentOutputs()
  			_BlitRect(&output->pubSource, output->target, present.RectAt(j),
  				output->orientation, output->reflection);
  		}
@@ -754,7 +975,7 @@ index dd477c48..05d83d42 100644
  
  		{
  			BAutolock overlays(fFloatingOverlaysLock);
-@@ -3185,6 +3188,9 @@ DrmHWInterface::_ComposeFrame(const BRegion& region)
+@@ -3185,6 +3189,9 @@ DrmHWInterface::_ComposeFrame(const BRegion& region)
  	for (int32 i = 0; i < count; i++)
  		_BlitRect(&fPubSource, target, region.RectAt(i));
  
@@ -764,7 +985,7 @@ index dd477c48..05d83d42 100644
  	if (fHardwareCursorEnabled)
  		return;
  
-@@ -5905,6 +5911,133 @@ DrmHWInterface::_SoftCursorFrame() const
+@@ -5905,6 +5912,142 @@ DrmHWInterface::_SoftCursorFrame() const
  }
  
  
@@ -802,6 +1023,7 @@ index dd477c48..05d83d42 100644
 +	pthread_mutex_unlock(&fLayerMutex);
 +	if (layers == NULL || layers->empty())
 +		return;
++	CompositeTimer blendTimer(kStatBlend);
 +
 +	// what both buffers can hold, in the output's own coordinates
 +	const int32 maxX = min_c((int32)srcBg->Width(), (int32)dst->Width()) - 1;
@@ -826,6 +1048,14 @@ index dd477c48..05d83d42 100644
 +		return;
 +
 +	const clipping_rect ub = all.FrameInt();
++	if (composite_stats_enabled()) {
++		uint64 px = 0;
++		for (int32 i = 0; i < all.CountRects(); i++) {
++			const clipping_rect r = all.RectAtInt(i);
++			px += (uint64)(r.right - r.left + 1) * (uint64)(r.bottom - r.top + 1);
++		}
++		composite_stats_add(kStatPixels, px);
++	}
 +	const size_t w = (size_t)(ub.right - ub.left + 1);
 +	const size_t h = (size_t)(ub.bottom - ub.top + 1);
 +	static thread_local std::vector<uint8> stage;
@@ -898,7 +1128,15 @@ index dd477c48..05d83d42 100644
  void
  DrmHWInterface::_BlendCursor(RenderingBuffer* srcBg, RenderingBuffer* dst,
  	IntRect area, const BPoint& origin, int32 orientation,
-@@ -5945,6 +6078,16 @@ DrmHWInterface::_BlendCursor(RenderingBuffer* srcBg, RenderingBuffer* dst,
+@@ -5915,6 +6058,7 @@ DrmHWInterface::_BlendCursor(RenderingBuffer* srcBg, RenderingBuffer* dst,
+ 			|| fCursorAndDragBitmap->Bits() == NULL || !fCursorVisible)
+ 		return;
+ 
++	CompositeTimer cursorTimer(kStatCursor);
+ 	IntRect cf = _SoftCursorFrame();
+ 	if (!cf.IsValid())
+ 		return;
+@@ -5945,6 +6089,16 @@ DrmHWInterface::_BlendCursor(RenderingBuffer* srcBg, RenderingBuffer* dst,
  	crs += (top - (int32)floorf(cf.top))   * crsBPR
  		 + (left - (int32)floorf(cf.left)) * 4;
  
@@ -915,7 +1153,7 @@ index dd477c48..05d83d42 100644
  	// Single-buffered presents run on several threads at once.
  	pthread_mutex_lock(&fCursorBlendMutex);
  
-@@ -5955,10 +6098,27 @@ DrmHWInterface::_BlendCursor(RenderingBuffer* srcBg, RenderingBuffer* dst,
+@@ -5955,10 +6109,27 @@ DrmHWInterface::_BlendCursor(RenderingBuffer* srcBg, RenderingBuffer* dst,
  			uint8* d = dpx;
  			uint8* c = crs;
  			for (int32 x = left; x <= right; x++) {
@@ -946,7 +1184,7 @@ index dd477c48..05d83d42 100644
  				s += 4; d += 4; c += 4;
  			}
  			bg  += bgBPR;
-@@ -6022,6 +6182,11 @@ DrmHWInterface::CopyBackToFront(const BRect& frame)
+@@ -6022,6 +6193,11 @@ DrmHWInterface::CopyBackToFront(const BRect& frame)
  	}
  
  	_BlitRect(&fSource, fWriteTarget, local);

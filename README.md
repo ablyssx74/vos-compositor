@@ -44,3 +44,17 @@ Source and build
   tests/                                   test clients (transtest, transcolor) and the QEMU click/drag helper used for the VM tests
   build-deb.sh VERSION APP_SERVER SHIM OUTDIR   makes the package (needs dpkg-deb; run on a V\OS build host)
   The app_server binary is built from the patched Vitruvian tree; the patch is a prototype and has not been proposed upstream.
+
+Performance log (optional)
+  Turn it on with:  sudo touch /etc/vos/composite.log   (or VOS_COMPOSITE_LOG=1 for app_server), log in again.
+  While the desktop is busy, app_server writes one line every 10 s to the journal, for example
+    [composite] stats 10s: blend 51/s avg 470us max 1448us slow(>4ms) 0 | px/blend avg 170812 | cursor 47/s avg 15us ...
+  Read it with:  journalctl -b | grep "composite\] stats"
+  blend = one pass blending the layers over the desktop; px/blend = pixels it wrote; cursor = soft-cursor blends;
+  invalidations = layer windows asking for a redraw (avg size in pixels); store reallocs = layer bitmaps made again
+  because a transparent window changed size; rss = app_server memory. Turn it off: sudo rm /etc/vos/composite.log
+
+hDesktop detection
+  hDesktop asks the installed shim (/usr/lib/vos-composite/vos_composite_shim.so) whether the running app_server is the
+  compositing one (it writes its process id to /run/user/<uid>/vos-composite). Newer hDesktop does this by itself;
+  older ones need: vos-composite hdesktop

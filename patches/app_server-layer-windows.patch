@@ -193,10 +193,10 @@ index 38cc2102..c5188089 100644
  			void				_SetBackground(BRegion& background);
 diff --git a/src/servers/app/LayerWindow.cpp b/src/servers/app/LayerWindow.cpp
 new file mode 100644
-index 00000000..d318ecf5
+index 00000000..370551ea
 --- /dev/null
 +++ b/src/servers/app/LayerWindow.cpp
-@@ -0,0 +1,255 @@
+@@ -0,0 +1,293 @@
 +/*
 + * Prototype: transparent ("layer") windows for the stateless V\OS app_server. See LayerWindow.h.
 + */
@@ -210,9 +210,26 @@ index 00000000..d318ecf5
 +#include <string.h>
 +#include <unistd.h>
 +
++#include <execinfo.h>
++#include <signal.h>
++
 +#include <new>
 +
 +#include "DrawingEngine.h"
++
++
++// A crash leaves nothing in the journal: say which signal and where.
++static void
++composite_crash_handler(int sig)
++{
++	static const char kHead[] = "[composite] app_server caught a fatal signal, backtrace:\n";
++	write(2, kHead, sizeof(kHead) - 1);
++	void* frames[48];
++	const int n = backtrace(frames, 48);
++	backtrace_symbols_fd(frames, n, 2);
++	signal(sig, SIG_DFL);
++	raise(sig);
++}
 +
 +
 +// On when this app_server is installed on purpose (the vos-compositor package), off with VOS_COMPOSITE=0 or the file
@@ -226,6 +243,12 @@ index 00000000..d318ecf5
 +		const bool off = (env != NULL && env[0] == '0')
 +			|| access("/etc/vos/composite.off", F_OK) == 0;
 +		enabled = off ? 0 : 1;
++		if (enabled == 1) {
++			signal(SIGSEGV, composite_crash_handler);
++			signal(SIGBUS, composite_crash_handler);
++			signal(SIGABRT, composite_crash_handler);
++			signal(SIGFPE, composite_crash_handler);
++		}
 +		fprintf(stderr, "[composite] transparent windows %s\n",
 +			enabled == 1 ? "enabled" : "disabled");
 +	}
@@ -402,15 +425,30 @@ index 00000000..d318ecf5
 +	const int32 height = (int32)frame.Height() + 1;
 +	const bool resized = width != store->width || height != store->height;
 +
-+	if (resized) {
-+		// a new, clear store: the client draws everything again. The old one
-+		// stays alive for a compositor that still reads it.
-+		store.reset(new(std::nothrow) LayerStore(width, height));
++	if (!resized
++			&& buffer.IsAt(store, (int32)frame.left, (int32)frame.top))
++		return;
++
++	// A client thread may be drawing into the current store right now (it holds
++	// the engine's parallel lock, and its painter has the old address). So: the
++	// swap is made under the exclusive lock, and the old store stays alive until
++	// the painter has been attached to the new one (which waits for any draw in
++	// progress). A compositor that still reads the old store keeps it as well.
++	std::shared_ptr<LayerStore> old = store;
++	std::shared_ptr<LayerStore> fresh = store;
++	if (resized)
++		fresh.reset(new(std::nothrow) LayerStore(width, height));
++	if (fresh == NULL || fresh->bits == NULL)
++		return;
++	if (hardware.LockExclusiveAccess()) {
++		store = fresh;
++		buffer.Set(store, (int32)frame.left, (int32)frame.top);
++		hardware.UnlockExclusiveAccess();
 +	}
-+	buffer.Set(store, (int32)frame.left, (int32)frame.top);
 +
 +	if (DrawingEngine* drawing = GetDrawingEngine())
 +		drawing->FrameBufferChanged();
++	old.reset();
 +
 +	if (resized) {
 +		BRegion all(frame);
@@ -454,10 +492,10 @@ index 00000000..d318ecf5
 +}
 diff --git a/src/servers/app/LayerWindow.h b/src/servers/app/LayerWindow.h
 new file mode 100644
-index 00000000..4f45e089
+index 00000000..32f6c314
 --- /dev/null
 +++ b/src/servers/app/LayerWindow.h
-@@ -0,0 +1,120 @@
+@@ -0,0 +1,124 @@
 +/*
 + * Prototype: transparent ("layer") windows for the stateless V\OS app_server.
 + *
@@ -506,6 +544,10 @@ index 00000000..4f45e089
 +
 +			void				Set(std::shared_ptr<LayerStore> store,
 +									int32 left, int32 top);
++			bool				IsAt(const std::shared_ptr<LayerStore>& store,
++									int32 left, int32 top) const
++									{ return fStore == store && fLeft == left
++										&& fTop == top; }
 +
 +	virtual	status_t			InitCheck() const { return B_OK; }
 +	virtual	color_space			ColorSpace() const { return B_RGBA32; }
@@ -699,79 +741,124 @@ index 54352a85..135cb2ab 100644
  	virtual overlay_token		AcquireOverlayChannel();
  	virtual void				ReleaseOverlayChannel(overlay_token token);
 diff --git a/src/servers/app/drawing/interface/linux/drm/DrmHWInterface.cpp b/src/servers/app/drawing/interface/linux/drm/DrmHWInterface.cpp
-index dd477c48..91ccb425 100644
+index dd477c48..05d83d42 100644
 --- a/src/servers/app/drawing/interface/linux/drm/DrmHWInterface.cpp
 +++ b/src/servers/app/drawing/interface/linux/drm/DrmHWInterface.cpp
-@@ -1444,6 +1444,8 @@ DrmHWInterface::_PresentOutputs()
+@@ -1444,6 +1444,9 @@ DrmHWInterface::_PresentOutputs()
  			_BlitRect(&output->pubSource, output->target, present.RectAt(j),
  				output->orientation, output->reflection);
  		}
-+		_BlendLayers(output->target, present, (int32)output->origin.x,
++		_BlendLayers(&output->pubSource, output->target, present,
++			(int32)output->origin.x,
 +			(int32)output->origin.y, output->orientation, output->reflection);
  
  		{
  			BAutolock overlays(fFloatingOverlaysLock);
-@@ -3185,6 +3187,9 @@ DrmHWInterface::_ComposeFrame(const BRegion& region)
+@@ -3185,6 +3188,9 @@ DrmHWInterface::_ComposeFrame(const BRegion& region)
  	for (int32 i = 0; i < count; i++)
  		_BlitRect(&fPubSource, target, region.RectAt(i));
  
-+	_BlendLayers(target, region, (int32)fOrigin.x, (int32)fOrigin.y,
-+		fPanelOrientation, fPanelReflection);
++	_BlendLayers(&fPubSource, target, region, (int32)fOrigin.x,
++		(int32)fOrigin.y, fPanelOrientation, fPanelReflection);
 +
  	if (fHardwareCursorEnabled)
  		return;
  
-@@ -5905,6 +5910,76 @@ DrmHWInterface::_SoftCursorFrame() const
+@@ -5905,6 +5911,133 @@ DrmHWInterface::_SoftCursorFrame() const
  }
  
  
 +void
 +DrmHWInterface::SetCompositeLayers(std::vector<CompositeLayer>& layers)
 +{
++	std::shared_ptr<const std::vector<CompositeLayer> > fresh;
++	if (!layers.empty())
++		fresh = std::make_shared<const std::vector<CompositeLayer> >(layers);
 +	pthread_mutex_lock(&fLayerMutex);
-+	fCompositeLayers.swap(layers);
++	fCompositeLayers = fresh;
 +	pthread_mutex_unlock(&fLayerMutex);
 +}
 +
 +
-+// Straight alpha, source over: the layer's pixels are B, G, R, A. What was
-+// under the layer is only in dst, which was just filled from the desktop.
++// Straight alpha, source over: the layer's pixels are B, G, R, A.
++// The scanout buffer (dst) is write-combined memory on real GPUs: reading it is
++// extremely slow, so it is only ever written. The desktop pixels come from
++// srcBg (system memory), the layers are blended over them in a staging buffer
++// (system memory), and the result is copied to dst in one pass.
 +void
-+DrmHWInterface::_BlendLayers(RenderingBuffer* dst, const BRegion& local,
-+	int32 originX, int32 originY, int32 orientation, int32 reflection)
++DrmHWInterface::_BlendLayers(RenderingBuffer* srcBg, RenderingBuffer* dst,
++	const BRegion& local, int32 originX, int32 originY, int32 orientation,
++	int32 reflection)
 +{
-+	if (dst == NULL || dst->Bits() == NULL
++	if (srcBg == NULL || dst == NULL || srcBg->Bits() == NULL
++			|| dst->Bits() == NULL
 +			|| orientation != PANEL_ORIENTATION_NORMAL
 +			|| reflection != B_PANEL_REFLECTION_NONE)
 +		return;
 +
++	std::shared_ptr<const std::vector<CompositeLayer> > layers;
 +	pthread_mutex_lock(&fLayerMutex);
-+	std::vector<CompositeLayer> layers = fCompositeLayers;
++	layers = fCompositeLayers;
 +	pthread_mutex_unlock(&fLayerMutex);
-+	if (layers.empty())
++	if (layers == NULL || layers->empty())
 +		return;
 +
-+	const int32 bufW = (int32)dst->Width(), bufH = (int32)dst->Height();
-+	const uint32 dstBpr = dst->BytesPerRow();
-+	uint8* dstBase = (uint8*)dst->Bits();
++	// what both buffers can hold, in the output's own coordinates
++	const int32 maxX = min_c((int32)srcBg->Width(), (int32)dst->Width()) - 1;
++	const int32 maxY = min_c((int32)srcBg->Height(), (int32)dst->Height()) - 1;
++	if (maxX < 0 || maxY < 0)
++		return;
 +
-+	for (size_t l = 0; l < layers.size(); l++) {
-+		BRegion area(layers[l].visible);
-+		area.OffsetBy(-originX, -originY);
-+		area.IntersectWith(&local);
-+		const int32 count = area.CountRects();
-+		for (int32 i = 0; i < count; i++) {
-+			clipping_rect r = area.RectAtInt(i);
-+			if (r.left < 0) r.left = 0;
-+			if (r.top < 0) r.top = 0;
-+			if (r.right >= bufW) r.right = bufW - 1;
-+			if (r.bottom >= bufH) r.bottom = bufH - 1;
++	BRegion localDesk(local);
++	localDesk.OffsetBy(originX, originY);
++	BRegion bounds(BRect(originX, originY, originX + maxX, originY + maxY));
++	localDesk.IntersectWith(&bounds);
++
++	const size_t count = layers->size();
++	std::vector<BRegion> parts(count);
++	BRegion all;
++	for (size_t l = 0; l < count; l++) {
++		parts[l] = (*layers)[l].visible;
++		parts[l].IntersectWith(&localDesk);
++		all.Include(&parts[l]);
++	}
++	if (all.CountRects() == 0)
++		return;
++
++	const clipping_rect ub = all.FrameInt();
++	const size_t w = (size_t)(ub.right - ub.left + 1);
++	const size_t h = (size_t)(ub.bottom - ub.top + 1);
++	static thread_local std::vector<uint8> stage;
++	if (stage.size() < w * h * 4)
++		stage.resize(w * h * 4);
++	const size_t stageBPR = w * 4;
++
++	const uint8* srcBase = (const uint8*)srcBg->Bits();
++	const uint32 srcBPR = srcBg->BytesPerRow();
++
++	// 1. the desktop under the layers, system memory to system memory
++	const int32 allCount = all.CountRects();
++	for (int32 i = 0; i < allCount; i++) {
++		const clipping_rect r = all.RectAtInt(i);
++		for (int32 y = r.top; y <= r.bottom; y++) {
++			memcpy(&stage[(y - ub.top) * stageBPR + (r.left - ub.left) * 4],
++				srcBase + (ptrdiff_t)(y - originY) * srcBPR
++					+ (ptrdiff_t)(r.left - originX) * 4,
++				(size_t)(r.right - r.left + 1) * 4);
++		}
++	}
++
++	// 2. the layers, bottom to top, over it
++	for (size_t l = 0; l < count; l++) {
++		const CompositeLayer& layer = (*layers)[l];
++		const int32 n = parts[l].CountRects();
++		for (int32 i = 0; i < n; i++) {
++			const clipping_rect r = parts[l].RectAtInt(i);
 +			for (int32 y = r.top; y <= r.bottom; y++) {
-+				const uint8* s = layers[l].origin
-+					+ (ptrdiff_t)(y + originY) * layers[l].stride
-+					+ (ptrdiff_t)(r.left + originX) * 4;
-+				uint8* d = dstBase + (ptrdiff_t)y * dstBpr
++				const uint8* s = layer.origin + (ptrdiff_t)y * layer.stride
 +					+ (ptrdiff_t)r.left * 4;
++				uint8* d = &stage[(y - ub.top) * stageBPR
++					+ (r.left - ub.left) * 4];
 +				for (int32 x = r.left; x <= r.right; x++, s += 4, d += 4) {
 +					const uint32 a = s[3];
 +					if (a == 0)
@@ -792,27 +879,43 @@ index dd477c48..91ccb425 100644
 +			}
 +		}
 +	}
++
++	// 3. to the scanout buffer: written only, row by row
++	uint8* dstBase = (uint8*)dst->Bits();
++	const uint32 dstBPR = dst->BytesPerRow();
++	for (int32 i = 0; i < allCount; i++) {
++		const clipping_rect r = all.RectAtInt(i);
++		for (int32 y = r.top; y <= r.bottom; y++) {
++			memcpy(dstBase + (ptrdiff_t)(y - originY) * dstBPR
++					+ (ptrdiff_t)(r.left - originX) * 4,
++				&stage[(y - ub.top) * stageBPR + (r.left - ub.left) * 4],
++				(size_t)(r.right - r.left + 1) * 4);
++		}
++	}
 +}
 +
 +
  void
  DrmHWInterface::_BlendCursor(RenderingBuffer* srcBg, RenderingBuffer* dst,
  	IntRect area, const BPoint& origin, int32 orientation,
-@@ -5945,6 +6020,13 @@ DrmHWInterface::_BlendCursor(RenderingBuffer* srcBg, RenderingBuffer* dst,
+@@ -5945,6 +6078,16 @@ DrmHWInterface::_BlendCursor(RenderingBuffer* srcBg, RenderingBuffer* dst,
  	crs += (top - (int32)floorf(cf.top))   * crsBPR
  		 + (left - (int32)floorf(cf.left)) * 4;
  
 +	// The background under the cursor is the desktop with the transparent
 +	// windows over it, as _BlendLayers() made it in dst.
-+	std::vector<CompositeLayer> layers;
++	std::shared_ptr<const std::vector<CompositeLayer> > layersRef;
 +	pthread_mutex_lock(&fLayerMutex);
-+	layers = fCompositeLayers;
++	layersRef = fCompositeLayers;
 +	pthread_mutex_unlock(&fLayerMutex);
++	static const std::vector<CompositeLayer> kNoLayers;
++	const std::vector<CompositeLayer>& layers
++		= layersRef != NULL ? *layersRef : kNoLayers;
 +
  	// Single-buffered presents run on several threads at once.
  	pthread_mutex_lock(&fCursorBlendMutex);
  
-@@ -5955,10 +6037,27 @@ DrmHWInterface::_BlendCursor(RenderingBuffer* srcBg, RenderingBuffer* dst,
+@@ -5955,10 +6098,27 @@ DrmHWInterface::_BlendCursor(RenderingBuffer* srcBg, RenderingBuffer* dst,
  			uint8* d = dpx;
  			uint8* c = crs;
  			for (int32 x = left; x <= right; x++) {
@@ -843,23 +946,23 @@ index dd477c48..91ccb425 100644
  				s += 4; d += 4; c += 4;
  			}
  			bg  += bgBPR;
-@@ -6022,6 +6121,11 @@ DrmHWInterface::CopyBackToFront(const BRect& frame)
+@@ -6022,6 +6182,11 @@ DrmHWInterface::CopyBackToFront(const BRect& frame)
  	}
  
  	_BlitRect(&fSource, fWriteTarget, local);
 +	{
 +		BRegion localRegion(local);
-+		_BlendLayers(fWriteTarget, localRegion, (int32)fOrigin.x,
++		_BlendLayers(&fSource, fWriteTarget, localRegion, (int32)fOrigin.x,
 +			(int32)fOrigin.y, fPanelOrientation, fPanelReflection);
 +	}
  
  	if (!fHardwareCursorEnabled) {
  		BAutolock overlays(fFloatingOverlaysLock);
 diff --git a/src/servers/app/drawing/interface/linux/drm/DrmHWInterface.h b/src/servers/app/drawing/interface/linux/drm/DrmHWInterface.h
-index 8208b4a0..7fca4322 100644
+index 8208b4a0..96d71a5a 100644
 --- a/src/servers/app/drawing/interface/linux/drm/DrmHWInterface.h
 +++ b/src/servers/app/drawing/interface/linux/drm/DrmHWInterface.h
-@@ -643,6 +643,15 @@ private:
+@@ -643,6 +643,16 @@ private:
  									const BRect& frame, int32 orientation,
  									int32 reflection);
  
@@ -867,7 +970,8 @@ index 8208b4a0..7fca4322 100644
 +			// just copied to dst; local is in the output's own coordinates
 +	virtual	void				SetCompositeLayers(
 +									std::vector<CompositeLayer>& layers);
-+			void				_BlendLayers(RenderingBuffer* dst,
++			void				_BlendLayers(RenderingBuffer* srcBg,
++									RenderingBuffer* dst,
 +									const BRegion& local, int32 originX,
 +									int32 originY, int32 orientation,
 +									int32 reflection);
@@ -875,11 +979,12 @@ index 8208b4a0..7fca4322 100644
  			// srcBg and area are the output's own; origin is where the
  			// output sits on the desktop.
  			void				_BlendCursor(RenderingBuffer* srcBg,
-@@ -816,6 +825,8 @@ private:
+@@ -816,6 +826,9 @@ private:
  			// held across a LockExclusiveAccess: the flip handler runs on
  			// the event thread and must not block on the mode lock, which
  			// SetMode() holds while it waits for that very handler.
-+			mutable std::vector<CompositeLayer> fCompositeLayers;
++			mutable std::shared_ptr<const std::vector<CompositeLayer> >
++								fCompositeLayers;
 +			mutable pthread_mutex_t	fLayerMutex = PTHREAD_MUTEX_INITIALIZER;
  			pthread_mutex_t		fFlipMutex;
  			// Bumped whenever buffers are torn down or a drain gives up on

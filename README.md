@@ -1,5 +1,8 @@
-vos-compositor -- prototype compositing app_server for V\OS
-============================================================
+Unofficial V\OS Compositor (package: vos-compositor) -- prototype compositing app_server for V\OS
+=================================================================================================
+
+WARNING: 0.1.0-1 can make the desktop very slow (slow mouse, high CPU) and crash app_server on real
+hardware. Upgrade to 0.1.0-2 or later. If you are stuck on 0.1.0-1: vos-composite off, or remove the package.
 
 What it is
   An app_server (the stock one from the same source tree plus the "layer window" patch) in which a window made

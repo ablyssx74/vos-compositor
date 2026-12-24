@@ -5,7 +5,7 @@ Priority: optional
 Architecture: amd64
 Depends: vos (>= 0.7.0)
 Maintainer: Unofficial V\OS Stateless <noreply@invalid>
-Description: Prototype compositing app_server for V\OS (transparent windows for hDesktop)
+Description: Unofficial V\OS Compositor (prototype compositing app_server for hDesktop transparency)
  Replaces /system/servers/app_server with a build that gives windows made with
  the transparent-window flag their own alpha channel and blends them over the
  desktop, so hDesktop can have a real transparent dock, app drawer and popups.

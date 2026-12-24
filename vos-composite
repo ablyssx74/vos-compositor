@@ -1,0 +1,33 @@
+#!/bin/sh
+# vos-composite: the compositing app_server (transparent windows for hDesktop) -- status, switch, hDesktop launcher.
+#
+#   vos-composite status     which app_server file is installed, and whether the running one composites
+#   vos-composite off        work as the stock app_server again (needs sudo; takes effect when the session restarts)
+#   vos-composite on         turn it on again (needs sudo; takes effect when the session restarts)
+#   vos-composite hdesktop   (re)start hDesktop with the shim that tells it the desktop composites
+#
+# To go back to the stock app_server for good: remove the package (apm, or: sudo apt remove vos-compositor on a regular
+# system, sudo vos-bundle remove vos-compositor on the stateless one) and log in again. A system that will not start:
+# boot with vos.no-bundles (stateless) or reinstall package vos from a text console (regular).
+SHIM=/usr/lib/vos-composite/vos_composite_shim.so
+OFF=/etc/vos/composite.off
+case "${1:-status}" in
+status)
+	echo "app_server file: $(ls -l /system/servers/app_server | awk '{print $5, $6, $7, $8}')"
+	if grep -q "composite" /system/servers/app_server 2>/dev/null; then echo "installed: compositing build"; else echo "installed: stock build"; fi
+	[ -e "$OFF" ] && echo "switch: off ($OFF exists)" || echo "switch: on"
+	P=$(pgrep -x app_server | head -1)
+	if [ -n "$P" ]; then
+		if [ "$(readlink /proc/$P/exe 2>/dev/null)" != "" ] && grep -q "composite" /proc/$P/exe 2>/dev/null; then echo "running: compositing build (pid $P)"; else echo "running: stock build (pid $P)"; fi
+	else echo "running: no app_server"; fi ;;
+off)  [ "$(id -u)" = 0 ] || { echo "run as root (sudo vos-composite off)" >&2; exit 1; }
+      mkdir -p /etc/vos && : > "$OFF" && echo "off: log out and in again" ;;
+on)   [ "$(id -u)" = 0 ] || { echo "run as root (sudo vos-composite on)" >&2; exit 1; }
+      rm -f "$OFF" && echo "on: log out and in again" ;;
+hdesktop)
+	[ -e "$SHIM" ] || { echo "missing $SHIM" >&2; exit 1; }
+	pkill -x hdesktop 2>/dev/null; sleep 1
+	LD_PRELOAD="$SHIM${LD_PRELOAD:+:$LD_PRELOAD}" nohup /system/apps/hdesktop >/dev/null 2>&1 &
+	echo "hDesktop started with the shim" ;;
+*) sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

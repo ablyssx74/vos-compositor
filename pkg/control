@@ -1,0 +1,15 @@
+Package: vos-compositor
+Version: @VERSION@
+Section: x11
+Priority: optional
+Architecture: amd64
+Depends: vos (>= 0.7.0)
+Maintainer: Unofficial V\OS Stateless <noreply@invalid>
+Description: Prototype compositing app_server for V\OS (transparent windows for hDesktop)
+ Replaces /system/servers/app_server with a build that gives windows made with
+ the transparent-window flag their own alpha channel and blends them over the
+ desktop, so hDesktop can have a real transparent dock, app drawer and popups.
+ Works on a regular V\OS (dpkg, the stock file is kept as a diversion) and on
+ the stateless one (vos-bundle, remove it to get the stock file back).
+ PROTOTYPE: single screen / software compose path tested in a VM only; not
+ tested on NVIDIA hardware or with two monitors.

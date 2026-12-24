@@ -1,0 +1,43 @@
+vos-compositor -- prototype compositing app_server for V\OS
+============================================================
+
+What it is
+  An app_server (the stock one from the same source tree plus the "layer window" patch) in which a window made
+  with the flag 0x80000000 (B_TRANSPARENT_WINDOW, no border) draws into its own bitmap with alpha. The screen
+  compositor blends it over the desktop; clear pixels let mouse clicks through. hDesktop uses this for a real
+  transparent dock, app drawer, tooltips.
+
+Install
+  Regular V\OS:     sudo apt install ./vos-compositor_VERSION_amd64.deb      (the stock file is kept as
+                                                                              /system/servers/app_server.vos-stock)
+  Stateless V\OS:   sudo vos-bundle install vos-compositor_VERSION_amd64.deb (or install it with the Package Manager)
+  Then log out and in again (or reboot).
+
+Use
+  vos-composite status      which app_server is installed / running
+  vos-composite hdesktop    restart hDesktop with the shim that tells it the desktop composites
+  sudo vos-composite off    behave like the stock app_server (log in again);  sudo vos-composite on  to undo
+
+Remove (back to the stock app_server)
+  Regular:   sudo apt remove vos-compositor      (the diversion is removed, the stock file returns)
+  Stateless: sudo vos-bundle remove vos-compositor
+  then log out and in again.
+
+If the desktop does not start
+  Regular: from a text console (Ctrl+Alt+F3) run: sudo apt remove vos-compositor
+  Stateless: boot the entry with vos.no-bundles, then: sudo vos-bundle remove vos-compositor
+
+Limits
+  Prototype. Tested in a QEMU VM (one screen, software compose path) only. Not tested on NVIDIA hardware, with
+  two monitors, rotated panels, the hardware cursor, or for CPU cost. After an image/system upgrade the installed
+  app_server may no longer match the system's libbe: install the vos-compositor built for that version (or remove it).
+  hDesktop needs the shim (vos-composite hdesktop) until hDesktop asks app_server itself.
+
+Source and build
+  patches/app_server-layer-windows.patch   the change to app_server (Vitruvian branch image-267-merge, 1a3a3299): layer windows,
+                                           compositing in the DRM screen path, click-through, cursor blend. New file LayerWindow.{h,cpp}
+                                           is part of the patch.
+  src/vos_composite_shim.c                 the hDesktop shim (gcc -shared -fPIC -O2 -o vos_composite_shim.so src/vos_composite_shim.c)
+  tests/                                   test clients (transtest, transcolor) and the QEMU click/drag helper used for the VM tests
+  build-deb.sh VERSION APP_SERVER SHIM OUTDIR   makes the package (needs dpkg-deb; run on a V\OS build host)
+  The app_server binary is built from the patched Vitruvian tree; the patch is a prototype and has not been proposed upstream.

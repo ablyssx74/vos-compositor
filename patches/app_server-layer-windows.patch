@@ -1,0 +1,886 @@
+diff --git a/src/servers/app/CMakeLists.txt b/src/servers/app/CMakeLists.txt
+index 7f75df4e..9c0e82e1 100644
+--- a/src/servers/app/CMakeLists.txt
++++ b/src/servers/app/CMakeLists.txt
+@@ -82,6 +82,7 @@ Server(
+ 		MessageLooper.cpp
+ 		OffscreenServerWindow.cpp
+ 		OffscreenWindow.cpp
++		LayerWindow.cpp
+ 		OutputAddonManager.cpp
+ 		PictureBoundingBoxPlayer.cpp
+ 		ProfileMessageSupport.cpp
+diff --git a/src/servers/app/Desktop.cpp b/src/servers/app/Desktop.cpp
+index 2e8f204c..97fe8496 100644
+--- a/src/servers/app/Desktop.cpp
++++ b/src/servers/app/Desktop.cpp
+@@ -33,6 +33,7 @@
+ #include <Debug.h>
+ #include <debugger.h>
+ #include <DirectWindow.h>
++#include "LayerWindow.h"
+ #include <Entry.h>
+ #include <FindDirectory.h>
+ #include <LinkSender.h>
+@@ -2439,6 +2440,20 @@ Desktop::MoveWindowBy(Window* window, float x, float y, int32 workspace)
+ 	BRegion background;
+ 	_RebuildClippingForAllWindows(background);
+ 
++	if (window->IsLayerWindow()) {
++		// no pixels of the desktop move: both places are blended again
++		newDirtyRegion.Include(&window->VisibleRegion());
++		_SetBackground(background);
++		_WindowChanged(window);
++		_BlendAgain(newDirtyRegion);
++		if (direct) {
++			window->ServerWindow()->HandleDirectConnection(
++				B_DIRECT_START | B_BUFFER_MOVED | B_CLIPPING_MODIFIED);
++		}
++		NotifyWindowMoved(window);
++		return;
++	}
++
+ 	// construct the region that is possible to be blitted
+ 	// to move the contents of the window
+ 	BRegion copyRegion(window->VisibleRegion());
+@@ -2545,6 +2560,20 @@ Desktop::ResizeWindowBy(Window* window, float x, float y)
+ 	BRegion background;
+ 	_RebuildClippingForAllWindows(background);
+ 
++	if (window->IsLayerWindow()) {
++		// the window drew itself again (a new store); the desktop is as it was
++		previouslyOccupiedRegion.Include(&window->VisibleRegion());
++		_SetBackground(background);
++		_WindowChanged(window);
++		_BlendAgain(previouslyOccupiedRegion);
++		if (direct) {
++			window->ServerWindow()->HandleDirectConnection(
++				B_DIRECT_START | B_BUFFER_RESIZED | B_CLIPPING_MODIFIED);
++		}
++		NotifyWindowResized(window);
++		return;
++	}
++
+ 	// we just care for the region outside the window
+ 	previouslyOccupiedRegion.Exclude(&window->VisibleRegion());
+ 
+@@ -3003,6 +3032,9 @@ Desktop::WindowAt(BPoint where)
+ 		// Locked: only unlock windows are clickable.
+ 		if (fScreenLocked && !IsUnlockWindow(window))
+ 			continue;
++		// a transparent window lets the mouse through where it is clear
++		if (window->IsLayerWindow() && window->PassesMouseThrough(where))
++			continue;
+ 		return window->StackedWindowAt(where);
+ 	}
+ 
+@@ -4495,6 +4527,13 @@ Desktop::_ShowWindow(Window* window, bool affectsOtherWindows)
+ 
+ 	BRegion dirty(window->VisibleRegion());
+ 
++	if (window->IsLayerWindow()) {
++		// first picture from the client; the desktop below is as it was
++		window->ProcessDirtyRegion(dirty, dirty);
++		_BlendAgain(dirty);
++		return;
++	}
++
+ 	if (!affectsOtherWindows) {
+ 		// everything that is now visible in the
+ 		// window needs a redraw, but other windows
+@@ -4534,10 +4573,31 @@ Desktop::_HideWindow(Window* window)
+ 	_SetBackground(background);
+ 	_WindowChanged(window);
+ 
++	if (window->IsLayerWindow()) {
++		_BlendAgain(dirty);
++		return;
++	}
++
+ 	MarkDirty(dirty);
+ }
+ 
+ 
++/*!	Has the screen put the transparent windows over the desktop again in
++	\a region. Nothing below them changed, so nothing is drawn again.
++*/
++void
++Desktop::_BlendAgain(const BRegion& region)
++{
++	::HWInterface* screen = HWInterface();
++	if (screen == NULL || region.CountRects() == 0)
++		return;
++	if (screen->LockParallelAccess()) {
++		screen->InvalidateRegion(region);
++		screen->UnlockParallelAccess();
++	}
++}
++
++
+ /*!	Updates the workspaces of all subset windows with regard to the
+ 	specified window.
+ 	If newIndex is not -1, it will move all subset windows that belong to
+@@ -4871,9 +4931,31 @@ Desktop::_RebuildClippingForAllWindows(BRegion& stillAvailableOnScreen)
+ 			}
+ 
+ 			// that windows region is not available on screen anymore
+-			stillAvailableOnScreen.Exclude(&window->VisibleRegion());
++			// (a transparent window leaves the windows below it theirs)
++			if (!window->IsLayerWindow())
++				stillAvailableOnScreen.Exclude(&window->VisibleRegion());
+ 		}
+ 	}
++
++	_PublishLayers();
++}
++
++
++/*!	Hands the transparent windows, bottom to top, to the screen compositor. */
++void
++Desktop::_PublishLayers()
++{
++	std::vector<CompositeLayer> layers;
++	for (Window* window = CurrentWindows().LastWindow(); window != NULL;
++			window = window->PreviousWindow(fCurrentWorkspace)) {
++		if (window->IsHidden() || !window->IsLayerWindow())
++			continue;
++		CompositeLayer layer;
++		static_cast<LayerWindow*>(window)->Describe(layer);
++		layers.insert(layers.begin(), layer);
++	}
++	if (HWInterface() != NULL)
++		HWInterface()->SetCompositeLayers(layers);
+ }
+ 
+ 
+@@ -4883,7 +4965,9 @@ Desktop::_TriggerWindowRedrawing(BRegion& dirtyRegion, BRegion& exposeRegion)
+ 	// send redraw messages to all windows intersecting the dirty region
+ 	for (Window* window = CurrentWindows().LastWindow(); window != NULL;
+ 			window = window->PreviousWindow(fCurrentWorkspace)) {
+-		if (!window->IsHidden()
++		// (a layer window keeps its own pixels: what changed below it is
++		// only blended again)
++		if (!window->IsHidden() && !window->IsLayerWindow()
+ 			&& dirtyRegion.Intersects(window->VisibleRegion().Frame()))
+ 			window->ProcessDirtyRegion(dirtyRegion, exposeRegion);
+ 	}
+@@ -4947,10 +5031,12 @@ Desktop::RebuildAndRedrawAfterWindowChange(Window* changedWindow,
+ 			}
+ 
+ 			// that windows region is not available on screen anymore
+-			stillAvailableOnScreen.Exclude(&window->VisibleRegion());
++			if (!window->IsLayerWindow())
++				stillAvailableOnScreen.Exclude(&window->VisibleRegion());
+ 		}
+ 	}
+ 
++	_PublishLayers();
+ 	_SetBackground(stillAvailableOnScreen);
+ 	_WindowChanged(changedWindow);
+ 
+diff --git a/src/servers/app/Desktop.h b/src/servers/app/Desktop.h
+index 38cc2102..c5188089 100644
+--- a/src/servers/app/Desktop.h
++++ b/src/servers/app/Desktop.h
+@@ -417,6 +417,8 @@ private:
+ 			void				_NotifyAllWindows();
+ 			void				_RebuildClippingForAllWindows(
+ 									BRegion& stillAvailableOnScreen);
++			void				_PublishLayers();
++			void				_BlendAgain(const BRegion& region);
+ 			void				_TriggerWindowRedrawing(
+ 									BRegion& dirtyRegion, BRegion& exposeRegion);
+ 			void				_SetBackground(BRegion& background);
+diff --git a/src/servers/app/LayerWindow.cpp b/src/servers/app/LayerWindow.cpp
+new file mode 100644
+index 00000000..d318ecf5
+--- /dev/null
++++ b/src/servers/app/LayerWindow.cpp
+@@ -0,0 +1,255 @@
++/*
++ * Prototype: transparent ("layer") windows for the stateless V\OS app_server. See LayerWindow.h.
++ */
++
++
++#include "LayerWindow.h"
++
++#include <math.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++
++#include <new>
++
++#include "DrawingEngine.h"
++
++
++// On when this app_server is installed on purpose (the vos-compositor package), off with VOS_COMPOSITE=0 or the file
++// /etc/vos/composite.off: then it works as the stock app_server.
++bool
++layer_windows_enabled()
++{
++	static int enabled = -1;
++	if (enabled < 0) {
++		const char* env = getenv("VOS_COMPOSITE");
++		const bool off = (env != NULL && env[0] == '0')
++			|| access("/etc/vos/composite.off", F_OK) == 0;
++		enabled = off ? 0 : 1;
++		fprintf(stderr, "[composite] transparent windows %s\n",
++			enabled == 1 ? "enabled" : "disabled");
++	}
++	return enabled == 1;
++}
++
++
++// #pragma mark - LayerStore
++
++
++LayerStore::LayerStore(int32 width, int32 height)
++	:
++	bits(NULL),
++	width(width > 0 ? width : 1),
++	height(height > 0 ? height : 1),
++	stride((uint32)(this->width * 4))
++{
++	bits = (uint8*)calloc(stride, (size_t)this->height);
++}
++
++
++LayerStore::~LayerStore()
++{
++	free(bits);
++}
++
++
++// #pragma mark - LayerBuffer
++
++
++LayerBuffer::LayerBuffer(std::shared_ptr<LayerStore> store, int32 left,
++	int32 top)
++	:
++	fStore(store),
++	fLeft(left),
++	fTop(top)
++{
++}
++
++
++void
++LayerBuffer::Set(std::shared_ptr<LayerStore> store, int32 left, int32 top)
++{
++	fStore = store;
++	fLeft = left;
++	fTop = top;
++}
++
++
++void*
++LayerBuffer::Bits() const
++{
++	return fStore->bits - (ptrdiff_t)fTop * fStore->stride
++		- (ptrdiff_t)fLeft * 4;
++}
++
++
++uint32
++LayerBuffer::Width() const
++{
++	const int32 width = fLeft + fStore->width;
++	return width > 0 ? (uint32)width : 0;
++}
++
++
++uint32
++LayerBuffer::Height() const
++{
++	const int32 height = fTop + fStore->height;
++	return height > 0 ? (uint32)height : 0;
++}
++
++
++// #pragma mark - LayerHWInterface
++
++
++LayerHWInterface::LayerHWInterface(HWInterface* screen, LayerBuffer* buffer)
++	:
++	BitmapHWInterface(NULL),
++	fScreen(screen),
++	fBuffer(buffer)
++{
++}
++
++
++status_t
++LayerHWInterface::Initialize()
++{
++	return HWInterface::Initialize();
++}
++
++
++status_t
++LayerHWInterface::InvalidateRegion(const BRegion& region)
++{
++	if (fScreen == NULL || region.CountRects() == 0)
++		return B_OK;
++	if (!fScreen->LockParallelAccess())
++		return B_ERROR;
++	status_t result = fScreen->InvalidateRegion(region);
++	fScreen->UnlockParallelAccess();
++	return result;
++}
++
++
++status_t
++LayerHWInterface::Invalidate(const BRect& frame)
++{
++	BRegion region(frame);
++	return InvalidateRegion(region);
++}
++
++
++// #pragma mark - LayerSurface
++
++
++LayerSurface::LayerSurface(HWInterface* screen, const BRect& frame)
++	:
++	store(new(std::nothrow) LayerStore((int32)frame.Width() + 1,
++		(int32)frame.Height() + 1)),
++	buffer(store, (int32)frame.left, (int32)frame.top),
++	hardware(screen, &buffer),
++	engine(NULL)
++{
++	hardware.Initialize();
++	engine = new(std::nothrow) DrawingEngine(&hardware);
++}
++
++
++// #pragma mark - LayerWindow
++
++
++LayerWindow::LayerWindow(const BRect& frame, const char* name,
++	window_look look, window_feel feel, uint32 flags, uint32 workspaces,
++	::ServerWindow* window, HWInterface* screen)
++	:
++	LayerSurface(screen, frame),
++	Window(frame, name, look, feel, flags, workspaces, window,
++		LayerSurface::engine)
++{
++}
++
++
++LayerWindow::~LayerWindow()
++{
++}
++
++
++// Clear pixels belong to the window below. Alpha under this counts as clear (a
++// soft shadow or glow does not catch the mouse).
++static const uint8 kMouseAlphaThreshold = 16;
++
++
++bool
++LayerWindow::PassesMouseThrough(const BPoint& where) const
++{
++	const std::shared_ptr<LayerStore> current = store;
++	const BRect frame = Frame();
++	const int32 x = (int32)floorf(where.x) - (int32)frame.left;
++	const int32 y = (int32)floorf(where.y) - (int32)frame.top;
++	if (current == NULL || current->bits == NULL || x < 0 || y < 0
++			|| x >= current->width || y >= current->height)
++		return true;
++	return current->bits[(size_t)y * current->stride + (size_t)x * 4 + 3]
++		< kMouseAlphaThreshold;
++}
++
++
++void
++LayerWindow::SyncToFrame()
++{
++	const BRect frame = Frame();
++	const int32 width = (int32)frame.Width() + 1;
++	const int32 height = (int32)frame.Height() + 1;
++	const bool resized = width != store->width || height != store->height;
++
++	if (resized) {
++		// a new, clear store: the client draws everything again. The old one
++		// stays alive for a compositor that still reads it.
++		store.reset(new(std::nothrow) LayerStore(width, height));
++	}
++	buffer.Set(store, (int32)frame.left, (int32)frame.top);
++
++	if (DrawingEngine* drawing = GetDrawingEngine())
++		drawing->FrameBufferChanged();
++
++	if (resized) {
++		BRegion all(frame);
++		ProcessDirtyRegion(all, all);
++	}
++}
++
++
++void
++LayerWindow::ClearRegion(const BRegion& region)
++{
++	const BRect frame = Frame();
++	const int32 left = (int32)frame.left, top = (int32)frame.top;
++	const int32 count = region.CountRects();
++	for (int32 i = 0; i < count; i++) {
++		clipping_rect rect = region.RectAtInt(i);
++		int32 x0 = rect.left < left ? left : rect.left;
++		int32 y0 = rect.top < top ? top : rect.top;
++		int32 x1 = rect.right > left + store->width - 1
++			? left + store->width - 1 : rect.right;
++		int32 y1 = rect.bottom > top + store->height - 1
++			? top + store->height - 1 : rect.bottom;
++		if (x1 < x0 || y1 < y0)
++			continue;
++		for (int32 y = y0; y <= y1; y++) {
++			memset(store->bits + (size_t)(y - top) * store->stride
++				+ (size_t)(x0 - left) * 4, 0, (size_t)(x1 - x0 + 1) * 4);
++		}
++	}
++}
++
++
++void
++LayerWindow::Describe(CompositeLayer& layer)
++{
++	SyncToFrame();
++	layer.origin = (const uint8*)buffer.Bits();
++	layer.stride = store->stride;
++	layer.visible = VisibleRegion();
++	layer.keepAlive = store;
++}
+diff --git a/src/servers/app/LayerWindow.h b/src/servers/app/LayerWindow.h
+new file mode 100644
+index 00000000..4f45e089
+--- /dev/null
++++ b/src/servers/app/LayerWindow.h
+@@ -0,0 +1,120 @@
++/*
++ * Prototype: transparent ("layer") windows for the stateless V\OS app_server.
++ *
++ * A window made with kLayerWindowFlag (B_TRANSPARENT_WINDOW in hDesktop) draws into a bitmap of its own, with an
++ * alpha channel, instead of into the shared back buffer. The desktop does not take the window's area away from the
++ * windows below it, and the screen compositor blends the bitmap over the desktop, inside the part of the window
++ * that no window above covers.
++ *
++ * On when the vos-compositor package put this app_server in place; VOS_COMPOSITE=0 or /etc/vos/composite.off turns it off.
++ */
++#ifndef LAYER_WINDOW_H
++#define LAYER_WINDOW_H
++
++
++#include <memory>
++
++#include "BitmapHWInterface.h"
++#include "RenderingBuffer.h"
++#include "Window.h"
++
++
++// window flag, as hDesktop's B_TRANSPARENT_WINDOW (RenkuOS value)
++static const uint32 kLayerWindowFlag = 0x80000000;
++
++bool layer_windows_enabled();
++
++
++// the pixels of one layer window
++struct LayerStore {
++								LayerStore(int32 width, int32 height);
++								~LayerStore();
++
++			uint8*				bits;
++			int32				width;
++			int32				height;
++			uint32				stride;
++};
++
++
++// The store as the drawing engine sees it: coordinates are screen coordinates, so Bits() is the address the pixel
++// (0, 0) of the SCREEN would have. Only pixels inside the window are ever touched.
++class LayerBuffer : public RenderingBuffer {
++public:
++								LayerBuffer(std::shared_ptr<LayerStore> store,
++									int32 left, int32 top);
++
++			void				Set(std::shared_ptr<LayerStore> store,
++									int32 left, int32 top);
++
++	virtual	status_t			InitCheck() const { return B_OK; }
++	virtual	color_space			ColorSpace() const { return B_RGBA32; }
++	virtual	void*				Bits() const;
++	virtual	uint32				BytesPerRow() const { return fStore->stride; }
++	virtual	uint32				Width() const;
++	virtual	uint32				Height() const;
++
++private:
++			std::shared_ptr<LayerStore> fStore;
++			int32				fLeft;
++			int32				fTop;
++};
++
++
++// Gives the drawing engine of a layer window somewhere to draw, and passes what was drawn on to the screen.
++class LayerHWInterface : public BitmapHWInterface {
++public:
++								LayerHWInterface(HWInterface* screen,
++									LayerBuffer* buffer);
++
++	virtual	status_t			Initialize();
++	virtual	RenderingBuffer*	FrontBuffer() const { return fBuffer; }
++	virtual	RenderingBuffer*	BackBuffer() const { return NULL; }
++	virtual	bool				IsDoubleBuffered() const { return false; }
++
++	virtual	status_t			InvalidateRegion(const BRegion& region);
++	virtual	status_t			Invalidate(const BRect& frame);
++
++private:
++			HWInterface*		fScreen;
++			LayerBuffer*		fBuffer;
++};
++
++
++// Made before the Window it belongs to, so the Window can be given its drawing engine.
++struct LayerSurface {
++								LayerSurface(HWInterface* screen,
++									const BRect& frame);
++
++			std::shared_ptr<LayerStore> store;
++			LayerBuffer			buffer;
++			LayerHWInterface	hardware;
++			DrawingEngine*		engine;
++};
++
++
++class LayerWindow : private LayerSurface, public Window {
++public:
++								LayerWindow(const BRect& frame,
++									const char* name, window_look look,
++									window_feel feel, uint32 flags,
++									uint32 workspaces,
++									::ServerWindow* window,
++									HWInterface* screen);
++	virtual						~LayerWindow();
++
++	virtual	bool				IsLayerWindow() const { return true; }
++
++	virtual	bool				PassesMouseThrough(const BPoint& where) const;
++
++			// the desktop thread, with the window lock held: follow a
++			// move or a resize of the window
++			void				SyncToFrame();
++			// transparent black: the client draws its content again
++			void				ClearRegion(const BRegion& region);
++			// for the screen compositor
++			void				Describe(CompositeLayer& layer);
++};
++
++
++#endif	// LAYER_WINDOW_H
+diff --git a/src/servers/app/ServerWindow.cpp b/src/servers/app/ServerWindow.cpp
+index 36738dd5..51bcb04b 100644
+--- a/src/servers/app/ServerWindow.cpp
++++ b/src/servers/app/ServerWindow.cpp
+@@ -81,6 +81,7 @@
+ #include "ServerPicture.h"
+ #include "ServerProtocol.h"
+ #include "Window.h"
++#include "LayerWindow.h"
+ #include "WorkspacesView.h"
+ 
+ 
+@@ -4803,6 +4804,15 @@ Window*
+ ServerWindow::MakeWindow(BRect frame, const char* name,
+ 	window_look look, window_feel feel, uint32 flags, uint32 workspace)
+ {
++	// a transparent window (prototype, off unless enabled): own pixels with alpha
++	if ((flags & kLayerWindowFlag) != 0 && layer_windows_enabled()
++		&& look == B_NO_BORDER_WINDOW_LOOK) {
++		fprintf(stderr, "[composite] layer window \"%s\"\n", name);
++		return new(std::nothrow) LayerWindow(frame, name, look, feel,
++			flags & ~kLayerWindowFlag, workspace, this,
++			fDesktop->HWInterface());
++	}
++
+ 	// The non-offscreen ServerWindow uses the DrawingEngine instance from
+ 	// the desktop.
+ 	return new(std::nothrow) ::Window(frame, name, look, feel, flags,
+diff --git a/src/servers/app/Window.cpp b/src/servers/app/Window.cpp
+index 04c455d0..0ec710f8 100644
+--- a/src/servers/app/Window.cpp
++++ b/src/servers/app/Window.cpp
+@@ -15,6 +15,7 @@
+ 
+ 
+ #include "Window.h"
++#include "LayerWindow.h"
+ 
+ #include <new>
+ #include <stdio.h>
+@@ -460,7 +461,9 @@ Window::VisibleContentRegion()
+ 	// regions expected to be locked
+ 	if (!fVisibleContentRegionValid) {
+ 		GetContentRegion(&fVisibleContentRegion);
+-		fVisibleContentRegion.IntersectWith(&fVisibleRegion);
++		// a layer window has its own pixels: it can draw where it is covered
++		if (!IsLayerWindow())
++			fVisibleContentRegion.IntersectWith(&fVisibleRegion);
+ 	}
+ 	return fVisibleContentRegion;
+ }
+@@ -1998,6 +2001,10 @@ Window::_TriggerContentRedraw(BRegion& dirty, const BRegion& expose)
+ 	if (!IsVisible() || dirty.CountRects() == 0 || (fFlags & kWindowScreenFlag) != 0)
+ 		return;
+ 
++	// a layer window is cleared to transparent where the client draws again
++	if (IsLayerWindow())
++		static_cast<LayerWindow*>(this)->ClearRegion(dirty);
++
+ 	// put this into the pending dirty region
+ 	// to eventually trigger a client redraw
+ 	_TransferToUpdateSession(&dirty);
+diff --git a/src/servers/app/Window.h b/src/servers/app/Window.h
+index 7c37a9b2..c6d1d968 100644
+--- a/src/servers/app/Window.h
++++ b/src/servers/app/Window.h
+@@ -144,6 +144,10 @@ public:
+ 			View*				ViewAt(const BPoint& where);
+ 
+ 	virtual	bool				IsOffscreenWindow() const { return false; }
++	virtual	bool				IsLayerWindow() const { return false; }
++	// a layer window does not take the mouse where it is (nearly) clear
++	virtual	bool				PassesMouseThrough(const BPoint& /*where*/) const
++									{ return false; }
+ 
+ 			void				GetEffectiveDrawingRegion(View* view,
+ 									BRegion& region);
+diff --git a/src/servers/app/drawing/HWInterface.h b/src/servers/app/drawing/HWInterface.h
+index 54352a85..135cb2ab 100644
+--- a/src/servers/app/drawing/HWInterface.h
++++ b/src/servers/app/drawing/HWInterface.h
+@@ -21,7 +21,9 @@
+ #include <video_overlay.h>
+ 
+ #include <map>
++#include <memory>
+ #include <new>
++#include <vector>
+ 
+ #include "IntRect.h"
+ #include "BRWLocker.h"
+@@ -41,6 +43,16 @@ class ServerBitmap;
+ struct gbm_device;
+ 
+ 
++// A transparent window the screen compositor blends over the desktop (see LayerWindow.h): its pixels are read as
++// origin + y * stride + x * 4 for the SCREEN pixel (x, y), and only inside 'visible'.
++struct CompositeLayer {
++			const uint8*		origin;
++			uint32				stride;
++			BRegion				visible;
++			std::shared_ptr<void> keepAlive;
++};
++
++
+ class HWInterfaceListener {
+ public:
+ 								HWInterfaceListener();
+@@ -180,6 +192,11 @@ public:
+ 	virtual	void				SetDragBitmap(const ServerBitmap* bitmap,
+ 									const BPoint& offsetFromCursor);
+ 
++	// transparent windows, bottom to top; nothing for an interface that
++	// cannot blend them
++	virtual	void				SetCompositeLayers(
++									std::vector<CompositeLayer>& /*layers*/) {}
++
+ 	// overlay support
+ 	virtual overlay_token		AcquireOverlayChannel();
+ 	virtual void				ReleaseOverlayChannel(overlay_token token);
+diff --git a/src/servers/app/drawing/interface/linux/drm/DrmHWInterface.cpp b/src/servers/app/drawing/interface/linux/drm/DrmHWInterface.cpp
+index dd477c48..91ccb425 100644
+--- a/src/servers/app/drawing/interface/linux/drm/DrmHWInterface.cpp
++++ b/src/servers/app/drawing/interface/linux/drm/DrmHWInterface.cpp
+@@ -1444,6 +1444,8 @@ DrmHWInterface::_PresentOutputs()
+ 			_BlitRect(&output->pubSource, output->target, present.RectAt(j),
+ 				output->orientation, output->reflection);
+ 		}
++		_BlendLayers(output->target, present, (int32)output->origin.x,
++			(int32)output->origin.y, output->orientation, output->reflection);
+ 
+ 		{
+ 			BAutolock overlays(fFloatingOverlaysLock);
+@@ -3185,6 +3187,9 @@ DrmHWInterface::_ComposeFrame(const BRegion& region)
+ 	for (int32 i = 0; i < count; i++)
+ 		_BlitRect(&fPubSource, target, region.RectAt(i));
+ 
++	_BlendLayers(target, region, (int32)fOrigin.x, (int32)fOrigin.y,
++		fPanelOrientation, fPanelReflection);
++
+ 	if (fHardwareCursorEnabled)
+ 		return;
+ 
+@@ -5905,6 +5910,76 @@ DrmHWInterface::_SoftCursorFrame() const
+ }
+ 
+ 
++void
++DrmHWInterface::SetCompositeLayers(std::vector<CompositeLayer>& layers)
++{
++	pthread_mutex_lock(&fLayerMutex);
++	fCompositeLayers.swap(layers);
++	pthread_mutex_unlock(&fLayerMutex);
++}
++
++
++// Straight alpha, source over: the layer's pixels are B, G, R, A. What was
++// under the layer is only in dst, which was just filled from the desktop.
++void
++DrmHWInterface::_BlendLayers(RenderingBuffer* dst, const BRegion& local,
++	int32 originX, int32 originY, int32 orientation, int32 reflection)
++{
++	if (dst == NULL || dst->Bits() == NULL
++			|| orientation != PANEL_ORIENTATION_NORMAL
++			|| reflection != B_PANEL_REFLECTION_NONE)
++		return;
++
++	pthread_mutex_lock(&fLayerMutex);
++	std::vector<CompositeLayer> layers = fCompositeLayers;
++	pthread_mutex_unlock(&fLayerMutex);
++	if (layers.empty())
++		return;
++
++	const int32 bufW = (int32)dst->Width(), bufH = (int32)dst->Height();
++	const uint32 dstBpr = dst->BytesPerRow();
++	uint8* dstBase = (uint8*)dst->Bits();
++
++	for (size_t l = 0; l < layers.size(); l++) {
++		BRegion area(layers[l].visible);
++		area.OffsetBy(-originX, -originY);
++		area.IntersectWith(&local);
++		const int32 count = area.CountRects();
++		for (int32 i = 0; i < count; i++) {
++			clipping_rect r = area.RectAtInt(i);
++			if (r.left < 0) r.left = 0;
++			if (r.top < 0) r.top = 0;
++			if (r.right >= bufW) r.right = bufW - 1;
++			if (r.bottom >= bufH) r.bottom = bufH - 1;
++			for (int32 y = r.top; y <= r.bottom; y++) {
++				const uint8* s = layers[l].origin
++					+ (ptrdiff_t)(y + originY) * layers[l].stride
++					+ (ptrdiff_t)(r.left + originX) * 4;
++				uint8* d = dstBase + (ptrdiff_t)y * dstBpr
++					+ (ptrdiff_t)r.left * 4;
++				for (int32 x = r.left; x <= r.right; x++, s += 4, d += 4) {
++					const uint32 a = s[3];
++					if (a == 0)
++						continue;
++					if (a == 255) {
++						d[0] = s[0]; d[1] = s[1]; d[2] = s[2]; d[3] = 255;
++						continue;
++					}
++					const uint32 na = 255 - a;
++					uint32 t = s[0] * a + d[0] * na + 128;
++					d[0] = (uint8)((t + (t >> 8)) >> 8);
++					t = s[1] * a + d[1] * na + 128;
++					d[1] = (uint8)((t + (t >> 8)) >> 8);
++					t = s[2] * a + d[2] * na + 128;
++					d[2] = (uint8)((t + (t >> 8)) >> 8);
++					d[3] = 255;
++				}
++			}
++		}
++	}
++}
++
++
+ void
+ DrmHWInterface::_BlendCursor(RenderingBuffer* srcBg, RenderingBuffer* dst,
+ 	IntRect area, const BPoint& origin, int32 orientation,
+@@ -5945,6 +6020,13 @@ DrmHWInterface::_BlendCursor(RenderingBuffer* srcBg, RenderingBuffer* dst,
+ 	crs += (top - (int32)floorf(cf.top))   * crsBPR
+ 		 + (left - (int32)floorf(cf.left)) * 4;
+ 
++	// The background under the cursor is the desktop with the transparent
++	// windows over it, as _BlendLayers() made it in dst.
++	std::vector<CompositeLayer> layers;
++	pthread_mutex_lock(&fLayerMutex);
++	layers = fCompositeLayers;
++	pthread_mutex_unlock(&fLayerMutex);
++
+ 	// Single-buffered presents run on several threads at once.
+ 	pthread_mutex_lock(&fCursorBlendMutex);
+ 
+@@ -5955,10 +6037,27 @@ DrmHWInterface::_BlendCursor(RenderingBuffer* srcBg, RenderingBuffer* dst,
+ 			uint8* d = dpx;
+ 			uint8* c = crs;
+ 			for (int32 x = left; x <= right; x++) {
++				uint8 px[3] = { s[0], s[1], s[2] };
++				for (size_t l = 0; l < layers.size(); l++) {
++					const int32 dx = x + (int32)origin.x;
++					const int32 dy = y + (int32)origin.y;
++					if (!layers[l].visible.Contains(BPoint(dx, dy)))
++						continue;
++					const uint8* p = layers[l].origin
++						+ (ptrdiff_t)dy * layers[l].stride + (ptrdiff_t)dx * 4;
++					const uint32 la = p[3];
++					if (la == 0)
++						continue;
++					const uint32 na = 255 - la;
++					for (int i = 0; i < 3; i++) {
++						uint32 t = p[i] * la + px[i] * na + 128;
++						px[i] = (uint8)((t + (t >> 8)) >> 8);
++					}
++				}
+ 				int a = 255 - c[3];
+-				d[0] = (uint8)(((s[0] * a + 255) >> 8) + c[0]);
+-				d[1] = (uint8)(((s[1] * a + 255) >> 8) + c[1]);
+-				d[2] = (uint8)(((s[2] * a + 255) >> 8) + c[2]);
++				d[0] = (uint8)(((px[0] * a + 255) >> 8) + c[0]);
++				d[1] = (uint8)(((px[1] * a + 255) >> 8) + c[1]);
++				d[2] = (uint8)(((px[2] * a + 255) >> 8) + c[2]);
+ 				s += 4; d += 4; c += 4;
+ 			}
+ 			bg  += bgBPR;
+@@ -6022,6 +6121,11 @@ DrmHWInterface::CopyBackToFront(const BRect& frame)
+ 	}
+ 
+ 	_BlitRect(&fSource, fWriteTarget, local);
++	{
++		BRegion localRegion(local);
++		_BlendLayers(fWriteTarget, localRegion, (int32)fOrigin.x,
++			(int32)fOrigin.y, fPanelOrientation, fPanelReflection);
++	}
+ 
+ 	if (!fHardwareCursorEnabled) {
+ 		BAutolock overlays(fFloatingOverlaysLock);
+diff --git a/src/servers/app/drawing/interface/linux/drm/DrmHWInterface.h b/src/servers/app/drawing/interface/linux/drm/DrmHWInterface.h
+index 8208b4a0..7fca4322 100644
+--- a/src/servers/app/drawing/interface/linux/drm/DrmHWInterface.h
++++ b/src/servers/app/drawing/interface/linux/drm/DrmHWInterface.h
+@@ -643,6 +643,15 @@ private:
+ 									const BRect& frame, int32 orientation,
+ 									int32 reflection);
+ 
++			// transparent windows (see LayerWindow.h), blended over what was
++			// just copied to dst; local is in the output's own coordinates
++	virtual	void				SetCompositeLayers(
++									std::vector<CompositeLayer>& layers);
++			void				_BlendLayers(RenderingBuffer* dst,
++									const BRegion& local, int32 originX,
++									int32 originY, int32 orientation,
++									int32 reflection);
++
+ 			// srcBg and area are the output's own; origin is where the
+ 			// output sits on the desktop.
+ 			void				_BlendCursor(RenderingBuffer* srcBg,
+@@ -816,6 +825,8 @@ private:
+ 			// held across a LockExclusiveAccess: the flip handler runs on
+ 			// the event thread and must not block on the mode lock, which
+ 			// SetMode() holds while it waits for that very handler.
++			mutable std::vector<CompositeLayer> fCompositeLayers;
++			mutable pthread_mutex_t	fLayerMutex = PTHREAD_MUTEX_INITIALIZER;
+ 			pthread_mutex_t		fFlipMutex;
+ 			// Bumped whenever buffers are torn down or a drain gives up on
+ 			// an in-flight flip; a completion event whose token generation

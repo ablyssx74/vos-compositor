@@ -1,0 +1,11 @@
+#!/bin/sh
+# Regular V\OS: keep the stock app_server as a diversion so the file of package vos is not overwritten.
+# (The stateless system installs this package with vos-bundle, which does not run this script and
+# covers the file in its own layer instead.)
+set -e
+case "$1" in
+install|upgrade)
+	dpkg-divert --package vos-compositor --add --rename \
+		--divert /system/servers/app_server.vos-stock /system/servers/app_server ;;
+esac
+exit 0

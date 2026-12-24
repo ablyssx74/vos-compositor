@@ -31,10 +31,10 @@ If the desktop does not start
   Stateless: boot the entry with vos.no-bundles, then: sudo vos-bundle remove vos-compositor
 
 Limits
-  Prototype. Tested in a QEMU VM (one screen, software compose path) only. Not tested on NVIDIA hardware, with
-  two monitors, rotated panels, the hardware cursor, or for CPU cost. After an image/system upgrade the installed
+  Prototype. Tested in a QEMU VM and on real hardware (NVIDIA, two monitors). Not tested: rotated panels. After an
+  image/system upgrade the installed
   app_server may no longer match the system's libbe: install the vos-compositor built for that version (or remove it).
-  hDesktop needs the shim (vos-composite hdesktop) until hDesktop asks app_server itself.
+  hDesktop 1.4.37-36 or newer finds the compositor by itself; older ones need: vos-composite hdesktop
 
 Source and build
   patches/app_server-layer-windows.patch   the change to app_server (Vitruvian branch image-267-merge, 1a3a3299): layer windows,

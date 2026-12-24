@@ -286,10 +286,10 @@ index 38cc2102..5530ccfd 100644
  			void				_SetBackground(BRegion& background);
 diff --git a/src/servers/app/LayerWindow.cpp b/src/servers/app/LayerWindow.cpp
 new file mode 100644
-index 00000000..1a8224fb
+index 00000000..e50e8d4c
 --- /dev/null
 +++ b/src/servers/app/LayerWindow.cpp
-@@ -0,0 +1,584 @@
+@@ -0,0 +1,628 @@
 +/*
 + * Prototype: transparent ("layer") windows for the stateless V\OS app_server. See LayerWindow.h.
 + */
@@ -410,6 +410,7 @@ index 00000000..1a8224fb
 +
 +Stat sBlend, sCursor, sPixels, sInval;
 +std::atomic<uint64> sLayersMax{0}, sLayersNow{0}, sRealloc{0}, sReallocBytes{0};
++std::atomic<uint64> sHeld{0};
 +std::atomic<bigtime_t> sLastReport{0};
 +
 +uint64
@@ -436,19 +437,20 @@ index 00000000..1a8224fb
 +	const uint64 in = sInval.count.exchange(0), it = sInval.total.exchange(0);
 +	const uint64 rn = sRealloc.exchange(0), rb = sReallocBytes.exchange(0);
 +	const uint64 lm = sLayersMax.exchange(0);
++	const uint64 hn = sHeld.exchange(0);
 +	if (bn + cn + in + rn == 0)
 +		return;
 +	const double secs = span / 1000000.0;
 +	fprintf(stderr, "[composite] stats %.0fs: blend %llu/s avg %lluus max %lluus slow(>4ms) %llu"
 +		" | px/blend avg %llu | cursor %llu/s avg %lluus max %lluus slow(>2ms) %llu"
 +		" | layers %llu (max %llu) | invalidations %llu/s avg %llu px | store reallocs %llu (%llu KB)"
-+		" | rss %lluMB\n",
++		" | held back %llu | rss %lluMB\n",
 +		secs, (unsigned long long)(bn / secs), (unsigned long long)(bn ? bt / bn : 0),
 +		(unsigned long long)bm, (unsigned long long)bs, (unsigned long long)(pn ? pt / pn : 0),
 +		(unsigned long long)(cn / secs), (unsigned long long)(cn ? ct / cn : 0), (unsigned long long)cm,
 +		(unsigned long long)cs, (unsigned long long)sLayersNow.load(), (unsigned long long)lm,
 +		(unsigned long long)(in / secs), (unsigned long long)(in ? it / in : 0),
-+		(unsigned long long)rn, (unsigned long long)(rb / 1024), (unsigned long long)rss_mb());
++		(unsigned long long)rn, (unsigned long long)(rb / 1024), (unsigned long long)hn, (unsigned long long)rss_mb());
 +	(void)now;
 +}
 +
@@ -481,6 +483,7 @@ index 00000000..1a8224fb
 +		case kStatPixels:	sPixels.Add(value, ~0ULL); break;
 +		case kStatInvalidate: sInval.Add(value, ~0ULL); break;
 +		case kStatRealloc:	sRealloc++; sReallocBytes += value; break;
++		case kStatHeld:		sHeld += value; break;
 +		case kStatLayers:
 +		{
 +			sLayersNow = value;
@@ -523,7 +526,8 @@ index 00000000..1a8224fb
 +	bits(NULL),
 +	width(width > 0 ? width : 1),
 +	height(height > 0 ? height : 1),
-+	stride((uint32)(this->width * 4))
++	stride((uint32)(this->width * 4)),
++	heldUntil(0)
 +{
 +	bits = (uint8*)calloc(stride, (size_t)this->height);
 +	shown = (uint8*)calloc(stride, (size_t)this->height);
@@ -555,6 +559,33 @@ index 00000000..1a8224fb
 +
 +// every layer window's buffer, for composite_publish()
 +static pthread_mutex_t sBuffersLock = PTHREAD_MUTEX_INITIALIZER;
++
++
++// A client that never draws again must not freeze its window: after this long the area is shown as it is.
++static const bigtime_t kHoldTimeout = 200000;
++
++
++void
++LayerStore::Clear(const clipping_rect& rect)
++{
++	pthread_mutex_lock(&sBuffersLock);
++	for (int32 y = rect.top; y <= rect.bottom; y++) {
++		memset(bits + (size_t)y * stride + (size_t)rect.left * 4, 0,
++			(size_t)(rect.right - rect.left + 1) * 4);
++	}
++	held.Include(rect);
++	heldUntil = system_time() + kHoldTimeout;
++	pthread_mutex_unlock(&sBuffersLock);
++}
++
++
++void
++LayerStore::Release(const BRegion& region)
++{
++	pthread_mutex_lock(&sBuffersLock);
++	held.Exclude(&region);
++	pthread_mutex_unlock(&sBuffersLock);
++}
 +static std::vector<LayerBuffer*> sBuffers;
 +
 +
@@ -635,9 +666,24 @@ index 00000000..1a8224fb
 +{
 +	if (fStore == NULL || fStore->bits == NULL || fStore->shown == NULL)
 +		return;
-+	const int32 count = region.CountRects();
++	BRegion todo(region);
++	if (fStore->held.CountRects() > 0) {
++		if (system_time() >= fStore->heldUntil)
++			fStore->held.MakeEmpty();
++		else {
++			BRegion waiting(fStore->held);
++			waiting.OffsetBy(fLeft, fTop);
++			BRegion both(waiting);
++			both.IntersectWith(&todo);
++			if (both.CountRects() > 0) {
++				composite_stats_add(kStatHeld, 1);
++				todo.Exclude(&waiting);
++			}
++		}
++	}
++	const int32 count = todo.CountRects();
 +	for (int32 i = 0; i < count; i++) {
-+		const clipping_rect rect = region.RectAtInt(i);
++		const clipping_rect rect = todo.RectAtInt(i);
 +		const int32 x0 = rect.left < fLeft ? fLeft : rect.left;
 +		const int32 y0 = rect.top < fTop ? fTop : rect.top;
 +		const int32 x1 = rect.right > fLeft + fStore->width - 1
@@ -854,10 +900,8 @@ index 00000000..1a8224fb
 +			? top + store->height - 1 : rect.bottom;
 +		if (x1 < x0 || y1 < y0)
 +			continue;
-+		for (int32 y = y0; y <= y1; y++) {
-+			memset(store->bits + (size_t)(y - top) * store->stride
-+				+ (size_t)(x0 - left) * 4, 0, (size_t)(x1 - x0 + 1) * 4);
-+		}
++		const clipping_rect local = { x0 - left, y0 - top, x1 - left, y1 - top };
++		store->Clear(local);
 +	}
 +}
 +
@@ -876,10 +920,10 @@ index 00000000..1a8224fb
 +}
 diff --git a/src/servers/app/LayerWindow.h b/src/servers/app/LayerWindow.h
 new file mode 100644
-index 00000000..bd634f26
+index 00000000..e473f46a
 --- /dev/null
 +++ b/src/servers/app/LayerWindow.h
-@@ -0,0 +1,137 @@
+@@ -0,0 +1,148 @@
 +/*
 + * Prototype: transparent ("layer") windows for the stateless V\OS app_server.
 + *
@@ -895,6 +939,8 @@ index 00000000..bd634f26
 +
 +
 +#include <memory>
++
++#include <Region.h>
 +
 +#include "BitmapHWInterface.h"
 +#include "RenderingBuffer.h"
@@ -919,7 +965,8 @@ index 00000000..bd634f26
 +	kStatPixels,		// pixels written by a blend pass
 +	kStatLayers,		// layers published (value = count)
 +	kStatInvalidate,	// layer invalidation: value = pixels
-+	kStatRealloc		// layer store reallocated: value = bytes
++	kStatRealloc,		// layer store reallocated: value = bytes
++	kStatHeld			// a screen update found a window cleared and not drawn again yet
 +};
 +void composite_stats_add(composite_stat what, uint64 value);
 +
@@ -939,11 +986,19 @@ index 00000000..bd634f26
 +
 +			void				TakeFrom(const LayerStore& old);
 +
++			// Clears rect (store coordinates) for the client to draw again. It is not shown until Release().
++			void				Clear(const clipping_rect& rect);
++			void				Release(const BRegion& region);
++
 +			uint8*				bits;
 +			uint8*				shown;
 +			int32				width;
 +			int32				height;
 +			uint32				stride;
++
++			// cleared and not drawn again (store coordinates), and until when that is waited for
++			BRegion				held;
++			bigtime_t			heldUntil;
 +};
 +
 +
@@ -1043,7 +1098,7 @@ index 36738dd5..cef63b3f 100644
  
  			if (status == B_OK && !fWindow->IsOffscreenWindow())
 diff --git a/src/servers/app/Window.cpp b/src/servers/app/Window.cpp
-index 04c455d0..d65f6130 100644
+index 04c455d0..41fc9815 100644
 --- a/src/servers/app/Window.cpp
 +++ b/src/servers/app/Window.cpp
 @@ -15,6 +15,7 @@
@@ -1102,6 +1157,20 @@ index 04c455d0..d65f6130 100644
  		fTopView->Draw(GetDrawingEngine(), dirty, &fContentRegion, true);
  
  		fDrawingEngine->UnlockParallelAccess();
+@@ -2268,6 +2280,13 @@ Window::EndUpdate()
+ 		if (dirty)
+ 			dirty->IntersectWith(&VisibleContentRegion());
+ 
++		// what the client was asked to draw is drawn: a layer window may show it now
++		if (IsLayerWindow()) {
++			BRegion drawn(fCurrentUpdateSession->DirtyRegion());
++			drawn.OffsetBy(-(int32)fFrame.left, -(int32)fFrame.top);
++			fLayer->store->Release(drawn);
++		}
++
+ 		// Publishing copies the render buffer; SetMode rebuilds it under
+ 		// the exclusive lock, so hold the parallel lock across it.
+ 		if (fDrawingEngine->LockParallelAccess()) {
 diff --git a/src/servers/app/Window.h b/src/servers/app/Window.h
 index 7c37a9b2..b9e13b7d 100644
 --- a/src/servers/app/Window.h

@@ -5,11 +5,12 @@ Priority: optional
 Architecture: amd64
 Depends: vos (>= 0.7.0)
 Maintainer: Unofficial V\OS Stateless <noreply@invalid>
-Description: Unofficial V\OS Compositor (prototype compositing app_server for hDesktop transparency)
+Description: Unofficial V\OS Compositor (prototype compositing app_server for real transparency)
  Replaces /system/servers/app_server with a build that gives windows made with
  the transparent-window flag their own alpha channel and blends them over the
- desktop, so hDesktop can have a real transparent dock, app drawer and popups.
+ desktop: a real transparent hDesktop dock and app drawer, and see-through
+ rounded menus and Deskbar corners with SnakeTracker 1.0.102-35 or newer.
  Works on a regular V\OS (dpkg, the stock file is kept as a diversion) and on
  the stateless one (vos-bundle, remove it to get the stock file back).
- PROTOTYPE: single screen / software compose path tested in a VM only; not
- tested on NVIDIA hardware or with two monitors.
+ PROTOTYPE: tested on NVIDIA hardware with two monitors and in a VM; rotated
+ panels are not tested.

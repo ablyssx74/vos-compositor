@@ -8,7 +8,8 @@ What it is
   An app_server (the stock one from the same source tree plus the "layer window" patch) in which a window made
   with the flag 0x80000000 (B_TRANSPARENT_WINDOW, no border) draws into its own bitmap with alpha. The screen
   compositor blends it over the desktop; clear pixels let mouse clicks through. hDesktop uses this for a real
-  transparent dock, app drawer, tooltips.
+  transparent dock, app drawer, tooltips; SnakeTracker 1.0.102-35 or newer uses it for its menus and the Deskbar's
+  rounded corners. A window may also take the flag after it was made. Screenshots include these windows.
 
 Install
   Regular V\OS:     sudo apt install ./vos-compositor_VERSION_amd64.deb      (the stock file is kept as

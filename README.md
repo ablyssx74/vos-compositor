@@ -32,7 +32,7 @@ If the desktop does not start
   Stateless: boot the entry with vos.no-bundles, then: sudo vos-bundle remove vos-compositor
 
 Limits
-  Prototype. Tested in a QEMU VM and on real hardware (NVIDIA, two monitors). Not tested: rotated panels. After an
+  Prototype. Tested in a QEMU VM and on real hardware (NVIDIA, two monitors). Not tested: rotated panels. For Debian trixie only: the forky (`testing`) images have other libraries, and the package refuses to install there. After an
   image/system upgrade the installed
   app_server may no longer match the system's libbe: install the vos-compositor built for that version (or remove it).
   hDesktop 1.4.37-36 or newer finds the compositor by itself; older ones need: vos-composite hdesktop

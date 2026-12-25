@@ -12,9 +12,16 @@ What it is
   rounded corners. A window may also take the flag after it was made. Screenshots include these windows.
 
 Effects
-  Appearance has an Effects tab. "See-through windows while dragging" makes a window translucent while you move it,
-  and what moves inside it (a video, for example) goes on moving. A program that draws straight to the screen, such
-  as GLTeapot, stays solid. Wobbly windows and magic lamp minimize are listed there but not built yet.
+  Appearance has an Effects tab with three effects, all off until you tick them. The triangle beside each one folds
+  out its adjustments; a change counts the next time the effect runs.
+    See-through windows while dragging   the window is translucent while you move it, and what moves inside it (a
+                                         video, for example) goes on moving. Adjust: opacity.
+    Wobbly windows                       the window bends like jelly as you drag it. Adjust: stiffness, wobbliness.
+    Magic lamp minimize                  a minimized window pours into the dock or the Deskbar, and out again when
+                                         restored. Adjust: speed, width of the funnel's end. With hDesktop 1.4.37-39
+                                         or newer it pours into the program's own icon.
+  A program that draws straight to the screen, such as GLTeapot, is left alone, and a window partly covered by
+  another minimizes without the lamp. The effects are drawn by the processor, not the graphics card.
 
 Install
   Regular V\OS:     sudo apt install ./vos-compositor_VERSION_amd64.deb      (the stock file is kept as
@@ -45,7 +52,7 @@ Limits
 Source and build
   patches/app_server-layer-windows.patch   the change to app_server and Appearance (Vitruvian branch image-267-merge, 1a3a3299):
                                            layer windows, compositing in the DRM screen path, click-through, cursor blend, the
-                                           effects and the Effects tab. The new files (LayerWindow, Effects,
+                                           effects and the Effects tab. The new files (LayerWindow, LayerMesh, Effects,
                                            EffectsSettingsView) are part of the patch.
   src/vos_composite_shim.c                 the hDesktop shim (gcc -shared -fPIC -O2 -o vos_composite_shim.so src/vos_composite_shim.c)
   tests/                                   test clients (transtest, transcolor) and the QEMU click/drag helper used for the VM tests

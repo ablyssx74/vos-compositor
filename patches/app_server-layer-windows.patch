@@ -92,10 +92,10 @@ index b1173b70..96b8afa1 100644
  	FontView.cpp
 diff --git a/src/preferences/appearance/EffectsSettingsView.cpp b/src/preferences/appearance/EffectsSettingsView.cpp
 new file mode 100644
-index 00000000..19a4cb7c
+index 00000000..5b8a11e2
 --- /dev/null
 +++ b/src/preferences/appearance/EffectsSettingsView.cpp
-@@ -0,0 +1,186 @@
+@@ -0,0 +1,347 @@
 +/*
 + * The Effects tab: window effects of the compositing app_server (vos-compositor).
 + *
@@ -108,14 +108,21 @@ index 00000000..19a4cb7c
 +#include <errno.h>
 +#include <signal.h>
 +#include <stdio.h>
++#include <stdlib.h>
 +#include <string.h>
 +#include <unistd.h>
 +
++#include <math.h>
++
 +#include <Catalog.h>
 +#include <CheckBox.h>
++#include <Font.h>
 +#include <FindDirectory.h>
++#include <GroupLayout.h>
++#include <GroupView.h>
 +#include <LayoutBuilder.h>
 +#include <Path.h>
++#include <Slider.h>
 +#include <StringView.h>
 +#include <Window.h>
 +
@@ -126,7 +133,85 @@ index 00000000..19a4cb7c
 +#define B_TRANSLATION_CONTEXT "EffectsSettingsView"
 +
 +
-+static const uint32 kMsgDragTransparency = 'efdt';
++static const uint32 kMsgChanged = 'efch';
++static const uint32 kMsgFold = 'effo';
++
++
++// The effects, and their adjustments as they are in the settings file. app_server has the same standard values.
++static const struct {
++	const char*	setting;
++	const char*	label;
++} kEffectList[EffectsSettingsView::kEffects] = {
++	{ "drag_transparency", B_TRANSLATE_MARK("See-through windows while dragging") },
++	{ "wobbly", B_TRANSLATE_MARK("Wobbly windows") },
++	{ "magic_lamp", B_TRANSLATE_MARK("Magic lamp minimize") }
++};
++
++static const struct {
++	int32		effect;
++	const char*	setting;
++	const char*	label;
++	const char*	low;
++	const char*	high;
++	int32		lowest, highest, standard;
++} kOptionList[EffectsSettingsView::kOptions] = {
++	{ 0, "drag_opacity", B_TRANSLATE_MARK("Opacity while dragging"), B_TRANSLATE_MARK("Clear"),
++		B_TRANSLATE_MARK("Solid"), 20, 95, 70 },
++	{ 1, "wobbly_stiffness", B_TRANSLATE_MARK("Stiffness"), B_TRANSLATE_MARK("Soft"),
++		B_TRANSLATE_MARK("Firm"), 0, 100, 50 },
++	{ 1, "wobbly_wobbliness", B_TRANSLATE_MARK("Wobbliness"), B_TRANSLATE_MARK("Settles quickly"),
++		B_TRANSLATE_MARK("Keeps swinging"), 0, 100, 50 },
++	{ 2, "magic_lamp_speed", B_TRANSLATE_MARK("Speed"), B_TRANSLATE_MARK("Slow"),
++		B_TRANSLATE_MARK("Fast"), 0, 100, 50 },
++	{ 2, "magic_lamp_width", B_TRANSLATE_MARK("Width of the funnel's end"), B_TRANSLATE_MARK("Narrow"),
++		B_TRANSLATE_MARK("Wide"), 8, 200, 44 }
++};
++
++
++// The little triangle that folds an effect's adjustments out and in.
++class Latch : public BView {
++public:
++	Latch(BView* target)
++		:
++		BView("latch", B_WILL_DRAW),
++		fTarget(target),
++		fOpen(false)
++	{
++		const float size = ceilf(be_plain_font->Size());
++		SetExplicitSize(BSize(size + 4, size + 4));
++		SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
++		SetLowUIColor(B_PANEL_BACKGROUND_COLOR);
++		target->Hide();
++	}
++
++	virtual void Draw(BRect)
++	{
++		const BRect r = Bounds().InsetByCopy(4, 4);
++		const float x = (r.left + r.right) / 2, y = (r.top + r.bottom) / 2, half = r.Width() / 2;
++		SetHighUIColor(B_PANEL_TEXT_COLOR);
++		if (fOpen) {
++			FillTriangle(BPoint(x - half, y - half / 2), BPoint(x + half, y - half / 2),
++				BPoint(x, y + half * 0.75f));
++		} else {
++			FillTriangle(BPoint(x - half / 2, y - half), BPoint(x - half / 2, y + half),
++				BPoint(x + half * 0.75f, y));
++		}
++	}
++
++	virtual void MouseDown(BPoint)
++	{
++		fOpen = !fOpen;
++		if (fOpen)
++			fTarget->Show();
++		else
++			fTarget->Hide();
++		Invalidate();
++	}
++
++private:
++	BView*	fTarget;
++	bool	fOpen;
++};
 +
 +
 +// The compositing app_server leaves its process id in the session's runtime folder.
@@ -158,73 +243,86 @@ index 00000000..19a4cb7c
 +}
 +
 +
-+static bool
-+read_drag_transparency()
++bool
++EffectsSettingsView::Settings::operator==(const Settings& other) const
 +{
-+	BPath path;
-+	if (!settings_path(path))
-+		return false;
-+	FILE* file = fopen(path.Path(), "r");
-+	if (file == NULL)
-+		return false;
-+	bool enabled = false;
-+	char line[128];
-+	while (fgets(line, sizeof(line), file) != NULL) {
-+		if (strncmp(line, "drag_transparency=", 18) == 0)
-+			enabled = line[18] == '1';
++	for (int32 i = 0; i < kEffects; i++) {
++		if (on[i] != other.on[i])
++			return false;
 +	}
-+	fclose(file);
-+	return enabled;
++	for (int32 i = 0; i < kOptions; i++) {
++		if (option[i] != other.option[i])
++			return false;
++	}
++	return true;
 +}
 +
 +
 +EffectsSettingsView::EffectsSettingsView(const char* name)
 +	:
 +	BView(name, 0),
-+	fSaved(read_drag_transparency()),
++	fSaved(_Read()),
 +	fCompositing(compositor_running())
 +{
 +	SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
 +
-+	fDragTransparency = new BCheckBox("drag", B_TRANSLATE("See-through windows while dragging"),
-+		new BMessage(kMsgDragTransparency));
-+	BCheckBox* wobbly = new BCheckBox("wobbly", B_TRANSLATE("Wobbly windows (not yet available)"), NULL);
-+	BCheckBox* lamp = new BCheckBox("lamp", B_TRANSLATE("Magic lamp minimize (not yet available)"), NULL);
-+	wobbly->SetEnabled(false);
-+	lamp->SetEnabled(false);
-+	fDragTransparency->SetEnabled(fCompositing);
++	BLayoutBuilder::Group<> layout(this, B_VERTICAL, B_USE_SMALL_SPACING);
++	layout.SetInsets(B_USE_WINDOW_SPACING);
++
++	for (int32 effect = 0; effect < kEffects; effect++) {
++		fEffect[effect] = new BCheckBox(kEffectList[effect].setting,
++			B_TRANSLATE_NOCOLLECT(kEffectList[effect].label), new BMessage(kMsgChanged));
++		fEffect[effect]->SetEnabled(fCompositing);
++
++		BGroupView* options = new BGroupView(B_VERTICAL, B_USE_SMALL_SPACING);
++		options->GroupLayout()->SetInsets(be_plain_font->Size() * 2.5f, 0, 0, B_USE_SMALL_SPACING);
++		for (int32 i = 0; i < kOptions; i++) {
++			if (kOptionList[i].effect != effect)
++				continue;
++			fOption[i] = new BSlider(kOptionList[i].setting, B_TRANSLATE_NOCOLLECT(kOptionList[i].label),
++				new BMessage(kMsgChanged), kOptionList[i].lowest, kOptionList[i].highest, B_HORIZONTAL);
++			fOption[i]->SetLimitLabels(B_TRANSLATE_NOCOLLECT(kOptionList[i].low),
++				B_TRANSLATE_NOCOLLECT(kOptionList[i].high));
++			fOption[i]->SetEnabled(fCompositing);
++			options->AddChild(fOption[i]);
++		}
++
++		BGroupView* row = new BGroupView(B_HORIZONTAL, B_USE_SMALL_SPACING);
++		BLayoutBuilder::Group<>(row)
++			.Add(new Latch(options))
++			.Add(fEffect[effect])
++			.AddGlue();
++		layout.Add(row).Add(options);
++	}
 +	_Show(fSaved);
 +
-+	BStringView* note = new BStringView("note", fCompositing
-+		? B_TRANSLATE("What moves inside a window goes on moving while you drag it.")
-+		: B_TRANSLATE("Effects need the V\\OS Compositor, which is not running."));
-+
-+	BLayoutBuilder::Group<>(this, B_VERTICAL, B_USE_SMALL_SPACING)
-+		.SetInsets(B_USE_WINDOW_SPACING)
-+		.Add(fDragTransparency)
-+		.Add(wobbly)
-+		.Add(lamp)
-+		.AddStrut(B_USE_DEFAULT_SPACING)
-+		.Add(note)
-+		.AddGlue();
++	if (!fCompositing) {
++		layout.AddStrut(B_USE_DEFAULT_SPACING)
++			.Add(new BStringView("note",
++				B_TRANSLATE("Effects need the V\\OS Compositor, which is not running.")));
++	}
++	layout.AddGlue();
 +}
 +
 +
 +void
 +EffectsSettingsView::AttachedToWindow()
 +{
-+	fDragTransparency->SetTarget(this);
++	for (int32 i = 0; i < kEffects; i++)
++		fEffect[i]->SetTarget(this);
++	for (int32 i = 0; i < kOptions; i++)
++		fOption[i]->SetTarget(this);
 +}
 +
 +
 +void
 +EffectsSettingsView::MessageReceived(BMessage* message)
 +{
-+	if (message->what != kMsgDragTransparency) {
++	if (message->what != kMsgChanged) {
 +		BView::MessageReceived(message);
 +		return;
 +	}
-+	_Write(fDragTransparency->Value() == B_CONTROL_ON);
++	_Write(_Shown());
 +	Window()->PostMessage(kMsgUpdate);
 +}
 +
@@ -234,8 +332,8 @@ index 00000000..19a4cb7c
 +{
 +	if (!IsDefaultable())
 +		return;
-+	_Show(false);
-+	_Write(false);
++	_Show(_Standard());
++	_Write(_Standard());
 +}
 +
 +
@@ -252,26 +350,86 @@ index 00000000..19a4cb7c
 +bool
 +EffectsSettingsView::IsDefaultable() const
 +{
-+	return fCompositing && fDragTransparency->Value() == B_CONTROL_ON;
++	return fCompositing && !(_Shown() == _Standard());
 +}
 +
 +
 +bool
 +EffectsSettingsView::IsRevertable() const
 +{
-+	return fCompositing && (fDragTransparency->Value() == B_CONTROL_ON) != fSaved;
++	return fCompositing && !(_Shown() == fSaved);
 +}
 +
 +
-+void
-+EffectsSettingsView::_Show(bool drag)
++EffectsSettingsView::Settings
++EffectsSettingsView::_Standard()
 +{
-+	fDragTransparency->SetValue(drag ? B_CONTROL_ON : B_CONTROL_OFF);
++	Settings settings;
++	for (int32 i = 0; i < kEffects; i++)
++		settings.on[i] = false;
++	for (int32 i = 0; i < kOptions; i++)
++		settings.option[i] = kOptionList[i].standard;
++	return settings;
++}
++
++
++EffectsSettingsView::Settings
++EffectsSettingsView::_Read()
++{
++	Settings settings = _Standard();
++	BPath path;
++	if (!settings_path(path))
++		return settings;
++	FILE* file = fopen(path.Path(), "r");
++	if (file == NULL)
++		return settings;
++	char line[128];
++	while (fgets(line, sizeof(line), file) != NULL) {
++		char* value = strchr(line, '=');
++		if (value == NULL)
++			continue;
++		*value++ = '\0';
++		for (int32 i = 0; i < kEffects; i++) {
++			if (strcmp(line, kEffectList[i].setting) == 0)
++				settings.on[i] = atoi(value) == 1;
++		}
++		for (int32 i = 0; i < kOptions; i++) {
++			if (strcmp(line, kOptionList[i].setting) != 0)
++				continue;
++			const int32 number = atoi(value);
++			settings.option[i] = number < kOptionList[i].lowest ? kOptionList[i].lowest
++				: number > kOptionList[i].highest ? kOptionList[i].highest : number;
++		}
++	}
++	fclose(file);
++	return settings;
++}
++
++
++EffectsSettingsView::Settings
++EffectsSettingsView::_Shown() const
++{
++	Settings settings;
++	for (int32 i = 0; i < kEffects; i++)
++		settings.on[i] = fEffect[i]->Value() == B_CONTROL_ON;
++	for (int32 i = 0; i < kOptions; i++)
++		settings.option[i] = fOption[i]->Value();
++	return settings;
 +}
 +
 +
 +void
-+EffectsSettingsView::_Write(bool drag)
++EffectsSettingsView::_Show(const Settings& settings)
++{
++	for (int32 i = 0; i < kEffects; i++)
++		fEffect[i]->SetValue(settings.on[i] ? B_CONTROL_ON : B_CONTROL_OFF);
++	for (int32 i = 0; i < kOptions; i++)
++		fOption[i]->SetValue(settings.option[i]);
++}
++
++
++void
++EffectsSettingsView::_Write(const Settings& settings)
 +{
 +	BPath path;
 +	if (!settings_path(path))
@@ -279,15 +437,18 @@ index 00000000..19a4cb7c
 +	FILE* file = fopen(path.Path(), "w");
 +	if (file == NULL)
 +		return;
-+	fprintf(file, "drag_transparency=%d\n", drag ? 1 : 0);
++	for (int32 i = 0; i < kEffects; i++)
++		fprintf(file, "%s=%d\n", kEffectList[i].setting, settings.on[i] ? 1 : 0);
++	for (int32 i = 0; i < kOptions; i++)
++		fprintf(file, "%s=%d\n", kOptionList[i].setting, (int)settings.option[i]);
 +	fclose(file);
 +}
 diff --git a/src/preferences/appearance/EffectsSettingsView.h b/src/preferences/appearance/EffectsSettingsView.h
 new file mode 100644
-index 00000000..340d43a4
+index 00000000..342af47e
 --- /dev/null
 +++ b/src/preferences/appearance/EffectsSettingsView.h
-@@ -0,0 +1,36 @@
+@@ -0,0 +1,52 @@
 +/*
 + * The Effects tab: window effects of the compositing app_server (vos-compositor).
 + */
@@ -299,6 +460,7 @@ index 00000000..340d43a4
 +
 +
 +class BCheckBox;
++class BSlider;
 +
 +
 +class EffectsSettingsView : public BView {
@@ -313,12 +475,27 @@ index 00000000..340d43a4
 +			bool				IsDefaultable() const;
 +			bool				IsRevertable() const;
 +
-+private:
-+			void				_Show(bool drag);
-+			void				_Write(bool drag);
++	static	const int32			kEffects = 3;
++	static	const int32			kOptions = 5;
 +
-+			BCheckBox*			fDragTransparency;
-+			bool				fSaved;
++private:
++			// what the settings file holds
++			struct Settings {
++				bool			on[kEffects];
++				int32			option[kOptions];
++
++				bool			operator==(const Settings& other) const;
++			};
++
++	static	Settings			_Standard();
++	static	Settings			_Read();
++			Settings			_Shown() const;
++			void				_Show(const Settings& settings);
++			void				_Write(const Settings& settings);
++
++			BCheckBox*			fEffect[kEffects];
++			BSlider*			fOption[kOptions];
++			Settings			fSaved;
 +			bool				fCompositing;
 +};
 +
@@ -358,7 +535,7 @@ index 7f75df4e..615e4d2a 100644
  		PictureBoundingBoxPlayer.cpp
  		ProfileMessageSupport.cpp
 diff --git a/src/servers/app/Desktop.cpp b/src/servers/app/Desktop.cpp
-index 2e8f204c..fb685076 100644
+index 2e8f204c..01c9bb58 100644
 --- a/src/servers/app/Desktop.cpp
 +++ b/src/servers/app/Desktop.cpp
 @@ -33,6 +33,7 @@
@@ -369,15 +546,38 @@ index 2e8f204c..fb685076 100644
  #include <Entry.h>
  #include <FindDirectory.h>
  #include <LinkSender.h>
-@@ -55,6 +56,7 @@
+@@ -55,6 +56,8 @@
  #include "AppServer.h"
  #include "ClickTarget.h"
  #include "DecorManager.h"
 +#include "Effects.h"
++#include "LayerMesh.h"
  #include "DesktopSettingsPrivate.h"
  #include "DrawingEngine.h"
  #include "GlobalFontManager.h"
-@@ -2311,6 +2313,8 @@ Desktop::HideWindow(Window* window, bool fromMinimize)
+@@ -2117,6 +2120,21 @@ Desktop::ActivateWindow(Window* window)
+ 		}
+ 	}
+ 
++	// (magic lamp: it is shown when it has poured out, see StepLampEffect())
++	bool restoring = false;
++	const bool poured = window->IsMinimized() && effects_lamp_window(this, &restoring) == window && restoring;
++	if (poured && !effects_lamp_arrived())
++		return;
++	if (window->IsMinimized() && !poured) {
++		_EndLamp(true);
++		if (effects_lamp_start(this, window, _LampTarget(window), true)) {
++			effects_lamp_forget(window);
++			_PublishLayers();
++			return;
++		}
++		effects_lamp_forget(window);
++	}
++
+ 	if (window->IsMinimized()) {
+ 		// Unlike WindowAction(), this is called from the application itself,
+ 		// so we will just unminimize the window here.
+@@ -2311,6 +2329,8 @@ Desktop::HideWindow(Window* window, bool fromMinimize)
  	if (!LockAllWindows())
  		return;
  
@@ -386,12 +586,25 @@ index 2e8f204c..fb685076 100644
  	window->SetHidden(true);
  	fFocusList.RemoveWindow(window);
  
-@@ -2384,6 +2388,61 @@ Desktop::MinimizeWindow(Window* window, bool minimize)
+@@ -2371,6 +2391,12 @@ Desktop::MinimizeWindow(Window* window, bool minimize)
+ 		return;
+ 
+ 	if (minimize && !window->IsHidden()) {
++		_EndLamp(true);
++		_ShowAsItIs(window);
++		// (the picture is up before the window goes, so that nothing shows through between)
++		if (effects_lamp_capture(this, window, fScreenRegion)
++			&& effects_lamp_start(this, window, _LampTarget(window), false))
++			_PublishLayers();
+ 		HideWindow(window, true);
+ 		window->SetMinimized(minimize);
+ 		NotifyWindowMinimized(window, minimize);
+@@ -2384,6 +2410,193 @@ Desktop::MinimizeWindow(Window* window, bool minimize)
  }
  
  
 +void
-+Desktop::BeginDragEffect(Window* window)
++Desktop::BeginDragEffect(Window* window, BPoint where)
 +{
 +	AutoWriteLocker _(fWindowLock);
 +
@@ -403,8 +616,15 @@ index 2e8f204c..fb685076 100644
 +	if ((stack != NULL && stack->CountWindows() > 1) || !window->IsVisible())
 +		return;
 +
++	// one still settling is grabbed again, or comes to rest at once
++	if (effects_grab_again(window, where))
++		return;
++	Window* settling = effects_ghost(this);
++	if (settling != NULL)
++		_ShowAsItIs(settling);
++
 +	BRegion dirty(window->VisibleRegion());
-+	if (!effects_begin_drag(this, window, fScreenRegion))
++	if (!effects_begin_drag(this, window, fScreenRegion, where))
 +		return;
 +
 +	BRegion background;
@@ -423,7 +643,130 @@ index 2e8f204c..fb685076 100644
 +	Window* topWindow = window->TopLayerStackWindow();
 +	if (topWindow != NULL)
 +		window = topWindow;
-+	_ShowAsItIs(window);
++	// (a wobbling window settles first)
++	if (!effects_release(window))
++		_ShowAsItIs(window);
++}
++
++
++bool
++Desktop::StepDragEffect(bool rested)
++{
++	Window* window = effects_ghost(this);
++	if (window == NULL)
++		return false;
++	if (rested) {
++		_ShowAsItIs(window);
++		return false;
++	}
++	_PublishLayers();
++	return true;
++}
++
++
++bool
++Desktop::StepLampEffect(bool done)
++{
++	bool restoring = false;
++	Window* window = effects_lamp_window(this, &restoring);
++	if (window == NULL)
++		return false;
++	if (done || (!restoring && effects_lamp_arrived())) {
++		_EndLamp(true);
++		return false;
++	}
++	// (poured out: the window is shown while the picture still covers it)
++	if (restoring && window->IsMinimized() && effects_lamp_arrived())
++		ActivateWindow(window);
++	_PublishLayers();
++	return true;
++}
++
++
++//!	The magic lamp animation is over, or has to be. The all window lock must be held.
++void
++Desktop::_EndLamp(bool finishRestore)
++{
++	bool restoring = false;
++	Window* window = effects_lamp_window(this, &restoring);
++	if (window == NULL)
++		return;
++	BRegion drawn;
++	effects_lamp_stop(drawn);
++	if (restoring && finishRestore && window->IsMinimized()) {
++		// as ActivateWindow() would have done at once
++		ActivateWindow(window);
++	}
++	_PublishLayers();
++	_BlendAgain(drawn);
++}
++
++
++//!	Where hDesktop has the icon of this program, as it wrote it down (see hDesktop's PublishIconPlaces()).
++static bool
++dock_icon_place(team_id team, const char* signature, BPoint& place)
++{
++	BPath path;
++	if (find_directory(B_USER_SETTINGS_DIRECTORY, &path) != B_OK || path.Append("hdesktop_icon_places") != B_OK)
++		return false;
++	FILE* file = fopen(path.Path(), "r");
++	if (file == NULL)
++		return false;
++	bool bySignature = false, byTeam = false;
++	char line[1024];
++	while (!byTeam && fgets(line, sizeof(line), file) != NULL) {
++		int x, y, length = 0;
++		char other[B_MIME_TYPE_LENGTH];
++		if (sscanf(line, "%d %d %239s%n", &x, &y, other, &length) != 3)
++			continue;
++		const char* rest = line + length;
++		int number = 0, used = 0;
++		while (!byTeam && sscanf(rest, "%d%n", &number, &used) == 1) {
++			byTeam = number == team;
++			rest += used;
++		}
++		// (a program may run more than once: its team says which, the signature is the next best)
++		if (byTeam || (!bySignature && strcasecmp(signature, other) == 0)) {
++			place.Set(x, y);
++			bySignature = true;
++		}
++	}
++	fclose(file);
++	return byTeam || bySignature;
++}
++
++
++//!	Where a minimized window goes: its icon in the dock of hDesktop if that runs, else the Deskbar.
++BPoint
++Desktop::_LampTarget(Window* window)
++{
++	const BRect frame = window->Frame();
++	BPoint target((frame.left + frame.right) / 2, fScreenRegion.Frame().bottom);
++	for (Window* other = CurrentWindows().LastWindow(); other != NULL;
++			other = other->PreviousWindow(fCurrentWorkspace)) {
++		if (other->IsHidden() || other->ServerWindow()->App() == NULL)
++			continue;
++		const char* signature = other->ServerWindow()->App()->Signature();
++		const BRect there = other->Frame();
++		if (strcasecmp(signature, "application/x-vnd.hdesktop") == 0 && strcmp(other->Title(), "hdesktop dock") == 0) {
++			BPoint place;
++			ServerApp* app = window->ServerWindow()->App();
++			if (app != NULL && dock_icon_place(window->ServerWindow()->ClientTeam(), app->Signature(), place)
++				&& there.Contains(place))
++				return place;
++			// (a program hDesktop could not be matched with: under the pointer, if that is what clicked it)
++			BPoint pointer = HWInterface()->CursorPosition();
++			if (there.Contains(pointer))
++				return BPoint(pointer.x, (there.top + there.bottom) / 2);
++			// its window is a strip of the screen with the icons in the middle of it
++			const float middle = (there.left + there.right) / 2, spread = there.Width() / 8;
++			return BPoint(std::max(middle - spread, std::min(middle + spread, (frame.left + frame.right) / 2)),
++				(there.top + there.bottom) / 2);
++		}
++		if (strcasecmp(signature, "application/x-vnd.Be-TSKB") == 0)
++			target = BPoint((there.left + there.right) / 2, (there.top + there.bottom) / 2);
++	}
++	return target;
 +}
 +
 +
@@ -432,15 +775,17 @@ index 2e8f204c..fb685076 100644
 +Desktop::_ShowAsItIs(Window* window)
 +{
 +	BRegion shown(window->VisibleRegion());
-+	if (!effects_end_drag(window))
++	if (!effects_end_drag(window, shown))
 +		return;
 +
 +	BRegion background;
 +	_RebuildClippingForAllWindows(background);
 +	_SetBackground(background);
-+	BRegion dirty(window->VisibleRegion());
-+	MarkDirty(dirty);
-+	shown.Include(&dirty);
++	// (its pixels are on the screen already: see Window::EndDragLayer. Only the border is drawn anew, which its
++	// decorator has not done while the window was dragged)
++	BRegion border(window->VisibleRegion());
++	window->DrawExposedBorder(border);
++	shown.Include(&window->VisibleRegion());
 +	_BlendAgain(shown);
 +}
 +
@@ -448,7 +793,7 @@ index 2e8f204c..fb685076 100644
  void
  Desktop::MoveWindowBy(Window* window, float x, float y, int32 workspace)
  {
-@@ -2426,6 +2485,9 @@ Desktop::MoveWindowBy(Window* window, float x, float y, int32 workspace)
+@@ -2426,6 +2639,9 @@ Desktop::MoveWindowBy(Window* window, float x, float y, int32 workspace)
  
  	// the dirty region starts with the visible area of the window being moved
  	BRegion newDirtyRegion(window->VisibleRegion());
@@ -458,7 +803,7 @@ index 2e8f204c..fb685076 100644
  
  	// stop direct frame buffer access
  	bool direct = false;
-@@ -2439,6 +2501,28 @@ Desktop::MoveWindowBy(Window* window, float x, float y, int32 workspace)
+@@ -2439,6 +2655,28 @@ Desktop::MoveWindowBy(Window* window, float x, float y, int32 workspace)
  	BRegion background;
  	_RebuildClippingForAllWindows(background);
  
@@ -487,7 +832,7 @@ index 2e8f204c..fb685076 100644
  	// construct the region that is possible to be blitted
  	// to move the contents of the window
  	BRegion copyRegion(window->VisibleRegion());
-@@ -2545,6 +2629,20 @@ Desktop::ResizeWindowBy(Window* window, float x, float y)
+@@ -2545,6 +2783,20 @@ Desktop::ResizeWindowBy(Window* window, float x, float y)
  	BRegion background;
  	_RebuildClippingForAllWindows(background);
  
@@ -508,16 +853,19 @@ index 2e8f204c..fb685076 100644
  	// we just care for the region outside the window
  	previouslyOccupiedRegion.Exclude(&window->VisibleRegion());
  
-@@ -2684,6 +2782,8 @@ Desktop::RemoveWindow(Window *window)
+@@ -2684,6 +2936,11 @@ Desktop::RemoveWindow(Window *window)
  
  	LockAllWindows();
  
 +	_ShowAsItIs(window);
++	if (effects_lamp_window(this, NULL) == window)
++		_EndLamp(false);
++	effects_lamp_forget(window);
 +
  	// Drop our hold now: UnlockScreen() must not show a reused address.
  	fLockHiddenWindows.RemoveItem(window);
  
-@@ -2847,11 +2947,16 @@ Desktop::SetWindowLook(Window* window, window_look newLook)
+@@ -2847,11 +3104,16 @@ Desktop::SetWindowLook(Window* window, window_look newLook)
  	AutoWriteLocker _(fWindowLock);
  
  	BRegion dirty;
@@ -535,7 +883,7 @@ index 2e8f204c..fb685076 100644
  
  	NotifyWindowLookChanged(window, newLook);
  }
-@@ -2963,17 +3068,24 @@ Desktop::SetWindowFeel(Window* window, window_feel newFeel)
+@@ -2963,17 +3225,24 @@ Desktop::SetWindowFeel(Window* window, window_feel newFeel)
  void
  Desktop::SetWindowFlags(Window *window, uint32 newFlags)
  {
@@ -562,7 +910,7 @@ index 2e8f204c..fb685076 100644
  }
  
  
-@@ -3003,6 +3115,9 @@ Desktop::WindowAt(BPoint where)
+@@ -3003,6 +3272,9 @@ Desktop::WindowAt(BPoint where)
  		// Locked: only unlock windows are clickable.
  		if (fScreenLocked && !IsUnlockWindow(window))
  			continue;
@@ -572,7 +920,7 @@ index 2e8f204c..fb685076 100644
  		return window->StackedWindowAt(where);
  	}
  
-@@ -4495,6 +4610,13 @@ Desktop::_ShowWindow(Window* window, bool affectsOtherWindows)
+@@ -4495,6 +4767,13 @@ Desktop::_ShowWindow(Window* window, bool affectsOtherWindows)
  
  	BRegion dirty(window->VisibleRegion());
  
@@ -586,7 +934,7 @@ index 2e8f204c..fb685076 100644
  	if (!affectsOtherWindows) {
  		// everything that is now visible in the
  		// window needs a redraw, but other windows
-@@ -4534,10 +4656,56 @@ Desktop::_HideWindow(Window* window)
+@@ -4534,10 +4813,56 @@ Desktop::_HideWindow(Window* window)
  	_SetBackground(background);
  	_WindowChanged(window);
  
@@ -643,7 +991,7 @@ index 2e8f204c..fb685076 100644
  /*!	Updates the workspaces of all subset windows with regard to the
  	specified window.
  	If newIndex is not -1, it will move all subset windows that belong to
-@@ -4871,9 +5039,32 @@ Desktop::_RebuildClippingForAllWindows(BRegion& stillAvailableOnScreen)
+@@ -4871,8 +5196,69 @@ Desktop::_RebuildClippingForAllWindows(BRegion& stillAvailableOnScreen)
  			}
  
  			// that windows region is not available on screen anymore
@@ -651,8 +999,8 @@ index 2e8f204c..fb685076 100644
 +			// (a transparent window leaves the windows below it theirs)
 +			if (!window->IsLayerWindow())
 +				stillAvailableOnScreen.Exclude(&window->VisibleRegion());
- 		}
- 	}
++		}
++	}
 +
 +	_PublishLayers();
 +}
@@ -663,21 +1011,58 @@ index 2e8f204c..fb685076 100644
 +Desktop::_PublishLayers()
 +{
 +	std::vector<CompositeLayer> layers;
++	BRegion above;
++	BRegion bent;
++	bool wobbling = false;
 +	for (Window* window = CurrentWindows().LastWindow(); window != NULL;
 +			window = window->PreviousWindow(fCurrentWorkspace)) {
-+		if (window->IsHidden() || !window->IsLayerWindow())
++		if (window->IsHidden())
 +			continue;
++		if (!window->IsLayerWindow()) {
++			above.Include(&window->VisibleRegion());
++			continue;
++		}
 +		CompositeLayer layer;
 +		window->DescribeLayer(layer);
++		if (layer.mesh) {
++			BRegion area(layer.mesh->Bounds());
++			area.IntersectWith(&fScreenRegion);
++			area.Exclude(&above);
++			layer.visible = area;
++			bent = area;
++			wobbling = true;
+ 		}
 +		layers.insert(layers.begin(), layer);
 +	}
 +	if (HWInterface() != NULL)
 +		composite_stats_add(kStatLayers, layers.size());
++	CompositeLayer picture;
++	const bool pouring = effects_lamp_layer(this, picture);
++	BRegion poured;
++	if (pouring) {
++		poured.Set(picture.mesh->Bounds());
++		poured.IntersectWith(&fScreenRegion);
++		picture.visible = poured;
++		layers.push_back(picture);
++	}
++	if (HWInterface() != NULL)
 +		HWInterface()->SetCompositeLayers(layers);
++	if (pouring) {
++		BRegion dirty(poured);
++		effects_lamp_swap_drawn(dirty);
++		dirty.Include(&poured);
++		_BlendAgain(dirty);
++	}
++	if (wobbling) {
++		// where it was and where it is now
++		BRegion dirty(bent);
++		effects_swap_drawn(dirty);
++		dirty.Include(&bent);
++		_BlendAgain(dirty);
+ 	}
  }
  
- 
-@@ -4883,7 +5074,9 @@ Desktop::_TriggerWindowRedrawing(BRegion& dirtyRegion, BRegion& exposeRegion)
+@@ -4883,7 +5269,9 @@ Desktop::_TriggerWindowRedrawing(BRegion& dirtyRegion, BRegion& exposeRegion)
  	// send redraw messages to all windows intersecting the dirty region
  	for (Window* window = CurrentWindows().LastWindow(); window != NULL;
  			window = window->PreviousWindow(fCurrentWorkspace)) {
@@ -688,7 +1073,7 @@ index 2e8f204c..fb685076 100644
  			&& dirtyRegion.Intersects(window->VisibleRegion().Frame()))
  			window->ProcessDirtyRegion(dirtyRegion, exposeRegion);
  	}
-@@ -4947,10 +5140,12 @@ Desktop::RebuildAndRedrawAfterWindowChange(Window* changedWindow,
+@@ -4947,10 +5335,12 @@ Desktop::RebuildAndRedrawAfterWindowChange(Window* changedWindow,
  			}
  
  			// that windows region is not available on screen anymore
@@ -702,11 +1087,12 @@ index 2e8f204c..fb685076 100644
  	_SetBackground(stillAvailableOnScreen);
  	_WindowChanged(changedWindow);
  
-@@ -5347,6 +5542,10 @@ Desktop::_SetCurrentWorkspaceConfiguration()
+@@ -5347,6 +5737,11 @@ Desktop::_SetCurrentWorkspaceConfiguration()
  void
  Desktop::_SetWorkspace(int32 index, bool moveFocusWindow)
  {
 +	// (a window being dragged along is solid again)
++	_EndLamp(false);
 +	if (Window* ghost = effects_ghost(this))
 +		_ShowAsItIs(ghost);
 +
@@ -714,25 +1100,30 @@ index 2e8f204c..fb685076 100644
  
  	int32 previousIndex = fCurrentWorkspace;
 diff --git a/src/servers/app/Desktop.h b/src/servers/app/Desktop.h
-index 38cc2102..3d8806a7 100644
+index 38cc2102..a96c7dd1 100644
 --- a/src/servers/app/Desktop.h
 +++ b/src/servers/app/Desktop.h
-@@ -243,6 +243,9 @@ public:
+@@ -243,6 +243,12 @@ public:
  			void				ShowWindow(Window* window);
  			void				HideWindow(Window* window,
  									bool fromMinimize = false);
 +			// See-through dragging (Effects.h)
-+			void				BeginDragEffect(Window* window);
++			void				BeginDragEffect(Window* window, BPoint where);
 +			void				EndDragEffect(Window* window);
++			// for the wobbly thread, with all windows locked; false: it is done
++			bool				StepDragEffect(bool rested);
++			bool				StepLampEffect(bool done);
  			void				MinimizeWindow(Window* window, bool minimize);
  
  	// Screen lock: only the unlock team's windows stay visible. Request*
-@@ -417,6 +420,11 @@ private:
+@@ -417,6 +423,13 @@ private:
  			void				_NotifyAllWindows();
  			void				_RebuildClippingForAllWindows(
  									BRegion& stillAvailableOnScreen);
 +			void				_PublishLayers();
 +			void				_ShowAsItIs(Window* window);
++			void				_EndLamp(bool finishRestore);
++			BPoint				_LampTarget(Window* window);
 +			void				_LayerStateChanged(Window* window,
 +									const BRegion& before);
 +			void				_BlendAgain(const BRegion& region);
@@ -741,23 +1132,29 @@ index 38cc2102..3d8806a7 100644
  			void				_SetBackground(BRegion& background);
 diff --git a/src/servers/app/Effects.cpp b/src/servers/app/Effects.cpp
 new file mode 100644
-index 00000000..2cb6d1b3
+index 00000000..cc716517
 --- /dev/null
 +++ b/src/servers/app/Effects.cpp
-@@ -0,0 +1,120 @@
+@@ -0,0 +1,631 @@
 +#include "Effects.h"
 +
++#include <algorithm>
++#include <cmath>
++#include <cstdlib>
++#include <map>
 +#include <new>
 +#include <stdio.h>
 +#include <string.h>
 +
 +#include <FindDirectory.h>
++#include <OS.h>
 +#include <Path.h>
 +
 +#include "BitmapManager.h"
 +#include "DrawingEngine.h"
 +#include "Desktop.h"
 +#include "HWInterface.h"
++#include "LayerMesh.h"
 +#include "LayerWindow.h"
 +#include "ServerBitmap.h"
 +#include "ServerWindow.h"
@@ -768,28 +1165,281 @@ index 00000000..2cb6d1b3
 +static struct {
 +	const Desktop*		desktop;
 +	const Window*		window;
++	uint8				opacity;
 +} sGhost;
++
++// the wobbly grid's cells, each way
++static const int kWobbleCells = 8;
++static const int kWobblePoints = (kWobbleCells + 1) * (kWobbleCells + 1);
++
++
++// (the same lock) the grid of a wobbling window: how far each corner is from where it would be, and how fast it goes
++static struct {
++	bool				on;
++	bool				released;
++	uint32				generation;
++	BRect				frame;		// the window's, when last looked at
++	BPoint				grab;		// held by the pointer, from the frame's left top
++	BPoint				offset[kWobblePoints];
++	BPoint				speed[kWobblePoints];
++	BRect				rect;		// the layer's, as last published
++	std::vector<std::pair<int, int> > spans;
++	BRegion				drawn;
++	bigtime_t			last;
++	float				spring, cohesion, friction;	// as set for this run
++} sWobble;
++
++
++// how hard a corner pulls back, how hard it follows its neighbours, and how soon it calms down (per second)
++static const float kSpring = 160.0f;
++static const float kCohesion = 420.0f;
++static const float kFriction = 11.0f;
++static const float kMaxOffset = 220.0f;
 +
 +
 +// The settings file is read each time an effect starts: a change in Appearance counts at once.
-+static bool
-+effect_enabled(const char* name)
++static int
++effect_value(const char* name, int standard, int lowest, int highest)
 +{
 +	BPath path;
 +	if (find_directory(B_USER_SETTINGS_DIRECTORY, &path) != B_OK || path.Append("vos_composite_effects") != B_OK)
-+		return false;
++		return standard;
 +	FILE* file = fopen(path.Path(), "r");
 +	if (file == NULL)
-+		return false;
++		return standard;
 +	const size_t length = strlen(name);
 +	char line[128];
-+	bool enabled = false;
++	int value = standard;
 +	while (fgets(line, sizeof(line), file) != NULL) {
 +		if (strncmp(line, name, length) == 0 && line[length] == '=')
-+			enabled = line[length + 1] == '1';
++			value = atoi(line + length + 1);
 +	}
 +	fclose(file);
-+	return enabled;
++	return std::max(lowest, std::min(highest, value));
++}
++
++
++static bool
++effect_enabled(const char* name)
++{
++	return effect_value(name, 0, 0, 1) == 1;
++}
++
++
++// a slider's 0 to 100 as a factor around 1: a third to three times
++static float
++slider_factor(const char* name)
++{
++	return powf(3.0f, (effect_value(name, 50, 0, 100) - 50) / 50.0f);
++}
++
++
++static BPoint
++rest_point(int i, const BRect& rect)
++{
++	const int column = i % (kWobbleCells + 1), row = i / (kWobbleCells + 1);
++	return BPoint(rect.left + (rect.Width() + 1) * column / kWobbleCells,
++		rect.top + (rect.Height() + 1) * row / kWobbleCells);
++}
++
++
++// The window moved: every corner stays where it was on the screen, the more so the further it is from the grab.
++static void
++follow(const BRect& frame)
++{
++	const BPoint moved = frame.LeftTop() - sWobble.frame.LeftTop();
++	sWobble.frame = frame;
++	if (moved.x == 0 && moved.y == 0)
++		return;
++	const float reach = std::max(1.0f, (float)hypot(frame.Width(), frame.Height()) * 0.75f);
++	const BPoint grab = frame.LeftTop() + sWobble.grab;
++	for (int i = 0; i < kWobblePoints; i++) {
++		const BPoint at = rest_point(i, frame) - grab;
++		const float share = std::min(1.0f, (float)hypot(at.x, at.y) / reach);
++		sWobble.offset[i].x = std::max(-kMaxOffset, std::min(kMaxOffset, sWobble.offset[i].x - moved.x * share));
++		sWobble.offset[i].y = std::max(-kMaxOffset, std::min(kMaxOffset, sWobble.offset[i].y - moved.y * share));
++	}
++}
++
++
++// returns whether the grid has come to rest
++static bool
++step(float seconds)
++{
++	const int side = kWobbleCells + 1;
++	bool resting = true;
++	BPoint pull[kWobblePoints];
++	for (int i = 0; i < kWobblePoints; i++) {
++		const int column = i % side, row = i / side;
++		BPoint sum(0, 0);
++		int count = 0;
++		if (column > 0) { sum += sWobble.offset[i - 1]; count++; }
++		if (column < side - 1) { sum += sWobble.offset[i + 1]; count++; }
++		if (row > 0) { sum += sWobble.offset[i - side]; count++; }
++		if (row < side - 1) { sum += sWobble.offset[i + side]; count++; }
++		const BPoint& o = sWobble.offset[i];
++		const BPoint& v = sWobble.speed[i];
++		pull[i].x = -sWobble.spring * o.x + sWobble.cohesion * (sum.x / count - o.x) - sWobble.friction * v.x;
++		pull[i].y = -sWobble.spring * o.y + sWobble.cohesion * (sum.y / count - o.y) - sWobble.friction * v.y;
++	}
++	for (int i = 0; i < kWobblePoints; i++) {
++		sWobble.speed[i].x += pull[i].x * seconds;
++		sWobble.speed[i].y += pull[i].y * seconds;
++		sWobble.offset[i].x += sWobble.speed[i].x * seconds;
++		sWobble.offset[i].y += sWobble.speed[i].y * seconds;
++		if (fabsf(sWobble.offset[i].x) > 0.6f || fabsf(sWobble.offset[i].y) > 0.6f
++			|| fabsf(sWobble.speed[i].x) > 8 || fabsf(sWobble.speed[i].y) > 8)
++			resting = false;
++	}
++	return resting;
++}
++
++
++struct WobbleRun {
++	Desktop*	desktop;
++	uint32		generation;
++};
++
++
++static int32
++wobble_thread(void* data)
++{
++	WobbleRun run = *(WobbleRun*)data;
++	delete (WobbleRun*)data;
++	bool more = true;
++	bool still = false;
++	while (more) {
++		snooze(16000);
++		if (!run.desktop->LockAllWindows())
++			break;
++		more = sWobble.on && sWobble.generation == run.generation;
++		if (more) {
++			const bigtime_t now = system_time();
++			const float passed = std::min(0.05f, (now - sWobble.last) / 1000000.0f);
++			sWobble.last = now;
++			follow(sGhost.window->Frame());
++			bool resting = false;
++			for (float left = passed; left > 0; left -= 0.004f)
++				resting = step(std::min(left, 0.004f));
++			// (held still and at rest: nothing to draw again)
++			if (!resting || !still || sWobble.released)
++				more = run.desktop->StepDragEffect(sWobble.released && resting);
++			still = resting;
++		}
++		run.desktop->UnlockAllWindows();
++	}
++	return 0;
++}
++
++
++static void
++spans_of(const BRegion& full, std::vector<std::pair<int, int> >& spans)
++{
++	const BRect rect = full.Frame();
++	spans.assign(rect.IntegerHeight() + 1, std::pair<int, int>(rect.IntegerWidth() + 1, 0));
++	for (int32 i = 0; i < full.CountRects(); i++) {
++		const clipping_rect r = full.RectAtInt(i);
++		for (int32 y = r.top; y <= r.bottom; y++) {
++			std::pair<int, int>& span = spans[y - (int32)rect.top];
++			span.first = std::min(span.first, (int)(r.left - (int32)rect.left));
++			span.second = std::max(span.second, (int)(r.right - (int32)rect.left) + 1);
++		}
++	}
++}
++
++
++static void
++start_wobbling(Desktop* desktop, Window* window, const BRegion& full, BPoint where)
++{
++	sWobble.on = true;
++	sWobble.released = false;
++	sWobble.generation++;
++	sWobble.frame = window->Frame();
++	sWobble.grab = where - sWobble.frame.LeftTop();
++	for (int i = 0; i < kWobblePoints; i++)
++		sWobble.offset[i] = sWobble.speed[i] = BPoint(0, 0);
++	sWobble.drawn.MakeEmpty();
++	sWobble.last = system_time();
++
++	spans_of(full, sWobble.spans);
++	const float stiffness = slider_factor("wobbly_stiffness");
++	sWobble.spring = kSpring * stiffness;
++	sWobble.cohesion = kCohesion * stiffness;
++	// (more wobbliness is less friction)
++	sWobble.friction = kFriction / slider_factor("wobbly_wobbliness");
++
++	WobbleRun* run = new(std::nothrow) WobbleRun;
++	if (run == NULL) {
++		sWobble.on = false;
++		return;
++	}
++	run->desktop = desktop;
++	run->generation = sWobble.generation;
++	const thread_id thread = spawn_thread(wobble_thread, "wobbly window", B_DISPLAY_PRIORITY, run);
++	if (thread < 0 || resume_thread(thread) != B_OK) {
++		delete run;
++		sWobble.on = false;
++	}
++}
++
++
++std::shared_ptr<const LayerMesh>
++effects_mesh(const Window* window, const BRect& layerRect)
++{
++	if (!sWobble.on || !effects_is_ghost(window))
++		return std::shared_ptr<const LayerMesh>();
++	follow(window->Frame());
++	sWobble.rect = layerRect;
++	std::shared_ptr<LayerMesh> mesh(new(std::nothrow) LayerMesh);
++	if (!mesh)
++		return mesh;
++	mesh->width = layerRect.IntegerWidth() + 1;
++	mesh->height = layerRect.IntegerHeight() + 1;
++	mesh->left = (int)layerRect.left;
++	mesh->top = (int)layerRect.top;
++	mesh->spans = sWobble.spans;
++	mesh->columns = mesh->rows = kWobbleCells;
++	mesh->points.resize(kWobblePoints);
++	for (int i = 0; i < kWobblePoints; i++)
++		mesh->points[i] = rest_point(i, layerRect) + sWobble.offset[i];
++	return mesh;
++}
++
++
++void
++effects_swap_drawn(BRegion& drawn)
++{
++	BRegion before(sWobble.drawn);
++	sWobble.drawn = drawn;
++	drawn = before;
++}
++
++
++bool
++effects_release(Window* window)
++{
++	if (!sWobble.on || !effects_is_ghost(window))
++		return false;
++	sWobble.released = true;
++	return true;
++}
++
++
++bool
++effects_grab_again(Window* window, BPoint where)
++{
++	if (!sWobble.on || !effects_is_ghost(window))
++		return false;
++	sWobble.released = false;
++	sWobble.grab = where - window->Frame().LeftTop();
++	return true;
++}
++
++
++uint8
++effects_opacity()
++{
++	return sGhost.opacity;
 +}
 +
 +
@@ -815,11 +1465,13 @@ index 00000000..2cb6d1b3
 +
 +
 +bool
-+effects_begin_drag(Desktop* desktop, Window* window, const BRegion& screen)
++effects_begin_drag(Desktop* desktop, Window* window, const BRegion& screen, BPoint where)
 +{
++	const bool seeThrough = effect_enabled("drag_transparency");
++	const bool wobbly = effect_enabled("wobbly");
 +	if (sGhost.window != NULL || window->IsLayerWindow() || window->ServerWindow()->IsDirectlyAccessing()
 +		|| !layer_windows_enabled() || !composite_blends_on(desktop->HWInterface())
-+		|| !effect_enabled("drag_transparency"))
++		|| (!seeThrough && !wobbly))
 +		return false;
 +
 +	BRegion full;
@@ -843,6 +1495,8 @@ index 00000000..2cb6d1b3
 +		if (status == B_OK) {
 +			sGhost.desktop = desktop;
 +			sGhost.window = window;
++			sGhost.opacity = seeThrough
++				? (uint8)(effect_value("drag_opacity", 70, 20, 95) * 255 / 100) : 255;
 +			began = window->BeginDragLayer(rect, picture->Bits(), picture->BytesPerRow(), bounds);
 +			if (!began) {
 +				sGhost.desktop = NULL;
@@ -851,26 +1505,274 @@ index 00000000..2cb6d1b3
 +		}
 +	}
 +	picture->ReleaseReference();
++	if (began && wobbly)
++		start_wobbling(desktop, window, full, where);
 +	return began;
 +}
 +
 +
 +bool
-+effects_end_drag(Window* window)
++effects_end_drag(Window* window, BRegion& drawn)
 +{
 +	if (!effects_is_ghost(window))
 +		return false;
++	if (sWobble.on) {
++		sWobble.on = false;
++		drawn.Include(&sWobble.drawn);
++		sWobble.drawn.MakeEmpty();
++	}
 +	sGhost.desktop = NULL;
 +	sGhost.window = NULL;
 +	window->EndDragLayer();
 +	return true;
 +}
++
++
++// #pragma mark - magic lamp
++
++
++// how long it takes at the middle speed
++static const bigtime_t kLampTime = 380000;
++// a restored window is shown under the picture, which stays this much longer while its program draws it
++static const bigtime_t kLampLinger = 200000;
++static const int kLampColumns = 8, kLampRows = 24;
++
++// what a window looked like when it was minimized
++struct LampPicture {
++	std::shared_ptr<std::vector<uint8> >	pixels;
++	BRect									rect;
++	std::vector<std::pair<int, int> >		spans;
++};
++
++// (guarded by the all window lock)
++static std::map<const Window*, LampPicture> sPictures;
++static struct {
++	Desktop*		desktop;
++	Window*			window;		// NULL: nothing is being animated
++	bool			restoring;
++	uint32			generation;
++	LampPicture		picture;
++	BPoint			target;
++	bigtime_t		start;
++	bigtime_t		duration;
++	float			mouth;		// how wide the funnel ends
++	BRegion			drawn;
++} sLamp;
++
++
++bool
++effects_lamp_capture(Desktop* desktop, Window* window, const BRegion& screen)
++{
++	sPictures.erase(window);
++	if (!layer_windows_enabled() || !composite_blends_on(desktop->HWInterface()) || !effect_enabled("magic_lamp")
++		|| window->IsLayerWindow() || window->ServerWindow()->IsDirectlyAccessing())
++		return false;
++
++	// (only a window that shows whole: the screen has no picture of what is covered)
++	BRegion full;
++	window->GetFullRegion(&full);
++	BRegion covered(full);
++	covered.IntersectWith(&screen);
++	covered.Exclude(&window->VisibleRegion());
++	if (covered.CountRects() > 0 || window->VisibleRegion().CountRects() == 0)
++		return false;
++
++	LampPicture picture;
++	picture.rect = full.Frame();
++	const BRect bounds = window->VisibleRegion().Frame();
++	const int32 width = picture.rect.IntegerWidth() + 1, height = picture.rect.IntegerHeight() + 1;
++	UtilityBitmap* shot = new(std::nothrow) UtilityBitmap(bounds.OffsetToCopy(B_ORIGIN), B_RGBA32, 0);
++	if (shot == NULL)
++		return false;
++	bool taken = false;
++	DrawingEngine* engine = desktop->GetDrawingEngine();
++	if (shot->Bits() != NULL && engine->LockExclusiveAccess()) {
++		taken = engine->ReadBitmap(shot, false, bounds) == B_OK;
++		engine->UnlockExclusiveAccess();
++	}
++	if (taken) {
++		picture.pixels.reset(new(std::nothrow) std::vector<uint8>((size_t)width * height * 4, 0));
++		if (picture.pixels) {
++			const int32 x = (int32)(bounds.left - picture.rect.left), y = (int32)(bounds.top - picture.rect.top);
++			for (int32 line = 0; line <= bounds.IntegerHeight(); line++) {
++				memcpy(&(*picture.pixels)[((size_t)(y + line) * width + x) * 4],
++					shot->Bits() + (size_t)line * shot->BytesPerRow(), (size_t)(bounds.IntegerWidth() + 1) * 4);
++			}
++			spans_of(full, picture.spans);
++			sPictures[window] = picture;
++		} else
++			taken = false;
++	}
++	shot->ReleaseReference();
++	return taken;
++}
++
++
++static int32
++lamp_thread(void* data)
++{
++	WobbleRun run = *(WobbleRun*)data;
++	delete (WobbleRun*)data;
++	bool more = true;
++	while (more) {
++		snooze(14000);
++		if (!run.desktop->LockAllWindows())
++			break;
++		more = sLamp.window != NULL && sLamp.generation == run.generation;
++		if (more)
++			more = run.desktop->StepLampEffect(system_time() - sLamp.start >= sLamp.duration + kLampLinger);
++		run.desktop->UnlockAllWindows();
++	}
++	return 0;
++}
++
++
++bool
++effects_lamp_start(Desktop* desktop, Window* window, BPoint target, bool restoring)
++{
++	std::map<const Window*, LampPicture>::iterator found = sPictures.find(window);
++	if (found == sPictures.end())
++		return false;
++	BRegion full;
++	window->GetFullRegion(&full);
++	const BRect now = full.Frame();
++	// (a window resized or moved while it was away: the picture does not fit)
++	if (restoring && (!effect_enabled("magic_lamp") || now != found->second.rect))
++		return false;
++
++	WobbleRun* run = new(std::nothrow) WobbleRun;
++	if (run == NULL)
++		return false;
++	sLamp.desktop = desktop;
++	sLamp.window = window;
++	sLamp.restoring = restoring;
++	sLamp.generation++;
++	sLamp.picture = found->second;
++	sLamp.target = target;
++	sLamp.start = system_time();
++	sLamp.duration = (bigtime_t)(kLampTime / slider_factor("magic_lamp_speed"));
++	sLamp.mouth = effect_value("magic_lamp_width", 44, 8, 200);
++	sLamp.drawn.MakeEmpty();
++	run->desktop = desktop;
++	run->generation = sLamp.generation;
++	const thread_id thread = spawn_thread(lamp_thread, "magic lamp", B_DISPLAY_PRIORITY, run);
++	if (thread < 0 || resume_thread(thread) != B_OK) {
++		delete run;
++		sLamp.window = NULL;
++		return false;
++	}
++	return true;
++}
++
++
++bool
++effects_lamp_arrived()
++{
++	return sLamp.window != NULL && system_time() - sLamp.start >= sLamp.duration;
++}
++
++
++Window*
++effects_lamp_window(const Desktop* desktop, bool* _restoring)
++{
++	if (sLamp.window == NULL || sLamp.desktop != desktop)
++		return NULL;
++	if (_restoring != NULL)
++		*_restoring = sLamp.restoring;
++	return sLamp.window;
++}
++
++
++void
++effects_lamp_stop(BRegion& drawn)
++{
++	sLamp.window = NULL;
++	sLamp.picture = LampPicture();
++	drawn = sLamp.drawn;
++	sLamp.drawn.MakeEmpty();
++}
++
++
++void
++effects_lamp_forget(const Window* window)
++{
++	sPictures.erase(window);
++}
++
++
++static float
++smooth(float value)
++{
++	const float t = std::max(0.0f, std::min(1.0f, value));
++	return t * t * (3 - 2 * t);
++}
++
++
++bool
++effects_lamp_layer(const Desktop* desktop, CompositeLayer& layer)
++{
++	if (sLamp.window == NULL || sLamp.desktop != desktop)
++		return false;
++	std::shared_ptr<LayerMesh> mesh(new(std::nothrow) LayerMesh);
++	if (!mesh)
++		return false;
++	const BRect rect = sLamp.picture.rect;
++	const BPoint target = sLamp.target;
++	mesh->width = rect.IntegerWidth() + 1;
++	mesh->height = rect.IntegerHeight() + 1;
++	mesh->left = (int)rect.left;
++	mesh->top = (int)rect.top;
++	mesh->spans = sLamp.picture.spans;
++	mesh->columns = kLampColumns;
++	mesh->rows = kLampRows;
++	mesh->points.resize((kLampColumns + 1) * (kLampRows + 1));
++
++	// how far gone into the lamp, 0 to 1
++	float gone = std::max(0.0f, std::min(1.0f, (system_time() - sLamp.start) / (float)sLamp.duration));
++	if (sLamp.restoring)
++		gone = 1 - gone;
++	const bool down = target.y >= (rect.top + rect.bottom) / 2;
++	const float far = down ? rect.top : rect.bottom;
++	const float bend = smooth(gone / 0.35f);
++	for (int row = 0; row <= kLampRows; row++) {
++		const float v = (float)row / kLampRows;
++		// the rows nearer to the lamp leave first
++		const float start = (rect.top + (rect.Height() + 1) * v);
++		const float slid = smooth(gone * 1.7f - (down ? 1 - v : v) * 0.7f);
++		const float y = start + (target.y - start) * slid;
++		// and the closer to the lamp, the narrower
++		const float near = fabsf(target.y - far) < 1 ? 1 : smooth((y - far) / (target.y - far));
++		const float share = near * bend;
++		for (int column = 0; column <= kLampColumns; column++) {
++			const float u = (float)column / kLampColumns;
++			const float x = rect.left + (rect.Width() + 1) * u;
++			mesh->points[row * (kLampColumns + 1) + column]
++				= BPoint(x + (target.x + (u - 0.5f) * sLamp.mouth - x) * share, y);
++		}
++	}
++
++	layer.stride = mesh->width * 4;
++	layer.origin = &(*sLamp.picture.pixels)[0] - (ptrdiff_t)mesh->top * layer.stride - (ptrdiff_t)mesh->left * 4;
++	layer.keepAlive = sLamp.picture.pixels;
++	layer.opacity = 255;
++	layer.mesh = mesh;
++	return true;
++}
++
++
++void
++effects_lamp_swap_drawn(BRegion& drawn)
++{
++	BRegion before(sLamp.drawn);
++	sLamp.drawn = drawn;
++	drawn = before;
++}
 diff --git a/src/servers/app/Effects.h b/src/servers/app/Effects.h
 new file mode 100644
-index 00000000..92f6368f
+index 00000000..5d24f1f4
 --- /dev/null
 +++ b/src/servers/app/Effects.h
-@@ -0,0 +1,43 @@
+@@ -0,0 +1,77 @@
 +/*
 + * Window effects of the compositing app_server, switched on in Appearance's Effects tab.
 + *
@@ -884,6 +1786,9 @@ index 00000000..92f6368f
 +#define EFFECTS_H
 +
 +
++#include <memory>
++
++#include <Point.h>
 +#include <Region.h>
 +
 +
@@ -891,10 +1796,12 @@ index 00000000..92f6368f
 +class HWInterface;
 +class Window;
 +class Decorator;
++struct CompositeLayer;
 +
 +
-+// how much of a dragged window shows (of 255)
-+static const uint8 kEffectDragOpacity = 178;
++struct LayerMesh;
++
++
 +
 +
 +// defined by the DRM driver: whether it can blend layers on this screen
@@ -907,19 +1814,48 @@ index 00000000..92f6368f
 +// that window, if it is on desktop, or NULL
 +Window* effects_ghost(const Desktop* desktop);
 +
-+// All windows of desktop must be locked for writing. Begin returns whether window is see-through now,
-+// end whether it was.
-+bool effects_begin_drag(Desktop* desktop, Window* window, const BRegion& screen);
-+bool effects_end_drag(Window* window);
++// All windows of desktop must be locked for writing. Begin returns whether window became a layer for the drag
++// (grabbed at where), end whether it was one; end adds to drawn what the effect drew outside the window.
++bool effects_begin_drag(Desktop* desktop, Window* window, const BRegion& screen, BPoint where);
++bool effects_end_drag(Window* window, BRegion& drawn);
++
++// how the dragged window is shown
++uint8 effects_opacity();
++
++// Wobbly windows: a window that is let go goes on settling (returns whether it does). A thread moves the grid
++// and has the desktop publish it; the desktop ends the effect when it has come to rest.
++bool effects_release(Window* window);
++bool effects_grab_again(Window* window, BPoint where);
++// the grid as it is now for the layer of window, or NULL if it does not wobble
++std::shared_ptr<const LayerMesh> effects_mesh(const Window* window, const BRect& layerRect);
++// what was drawn bent the last time, replaced by drawn
++void effects_swap_drawn(BRegion& drawn);
++
++
++// Magic lamp: a minimized window pours into a point of the screen and out of it again, as a picture drawn over
++// everything. All windows locked for all of these. Capture takes the picture (false: no effect for this one),
++// start animates it (the window is hidden meanwhile).
++bool effects_lamp_capture(Desktop* desktop, Window* window, const BRegion& screen);
++bool effects_lamp_start(Desktop* desktop, Window* window, BPoint target, bool restoring);
++// the window being animated on desktop, or NULL
++Window* effects_lamp_window(const Desktop* desktop, bool* _restoring);
++// the movement is over
++bool effects_lamp_arrived();
++// ends the animation; drawn is what has to be shown anew
++void effects_lamp_stop(BRegion& drawn);
++void effects_lamp_forget(const Window* window);
++// the picture as a layer, as it is now; then 'visible' is for the desktop to set
++bool effects_lamp_layer(const Desktop* desktop, CompositeLayer& layer);
++void effects_lamp_swap_drawn(BRegion& drawn);
 +
 +
 +#endif	// EFFECTS_H
 diff --git a/src/servers/app/LayerWindow.cpp b/src/servers/app/LayerWindow.cpp
 new file mode 100644
-index 00000000..22ac86d2
+index 00000000..3220aa64
 --- /dev/null
 +++ b/src/servers/app/LayerWindow.cpp
-@@ -0,0 +1,699 @@
+@@ -0,0 +1,725 @@
 +/*
 + * Prototype: transparent ("layer") windows for the stateless V\OS app_server. See LayerWindow.h.
 + */
@@ -928,6 +1864,7 @@ index 00000000..22ac86d2
 +#include <pthread.h>
 +#include <vector>
 +#include "LayerWindow.h"
++#include "ServerBitmap.h"
 +
 +#include <math.h>
 +#include <stdio.h>
@@ -1555,7 +2492,8 @@ index 00000000..22ac86d2
 +	layer.stride = fLayer->store->stride;
 +	layer.visible = VisibleRegion();
 +	layer.keepAlive = fLayer->store;
-+	layer.opacity = effects_is_ghost(this) ? kEffectDragOpacity : 0;
++	layer.opacity = effects_is_ghost(this) ? effects_opacity() : 0;
++	layer.mesh = effects_mesh(this, fLayer->RectFor(fFrame));
 +}
 +
 +
@@ -1612,8 +2550,32 @@ index 00000000..22ac86d2
 +{
 +	if (!IsLayerWindow())
 +		return;
++	// The window's own pixels are what it looks like now. They go to the screen's buffer, so that nothing has to be
++	// drawn again: until a program has done that, its window would show what was there before.
++	const BRect rect = fLayer->RectFor(fFrame);
++	const std::shared_ptr<LayerStore> store = fLayer->store;
 +	fDrawingEngine.SetTo(fScreenEngine.Detach());
 +	fLayer.reset();
++
++	UtilityBitmap* picture = new(std::nothrow) UtilityBitmap(BRect(0, 0, store->width - 1, store->height - 1),
++		B_RGB32, 0);
++	if (picture != NULL && picture->Bits() != NULL && fDrawingEngine->LockParallelAccess()) {
++		for (int32 y = 0; y < store->height; y++) {
++			memcpy(picture->Bits() + (size_t)y * picture->BytesPerRow(), store->shown + (size_t)y * store->stride,
++				(size_t)store->width * 4);
++		}
++		BRegion visible(VisibleRegion());
++		const bool copyToFront = fDrawingEngine->CopyToFrontEnabled();
++		fDrawingEngine->SetCopyToFrontEnabled(false);
++		fDrawingEngine->ConstrainClippingRegion(&visible);
++		fDrawingEngine->SetDrawingMode(B_OP_COPY);
++		fDrawingEngine->DrawBitmap(picture, picture->Bounds(), rect, 0);
++		fDrawingEngine->SetCopyToFrontEnabled(copyToFront);
++		fDrawingEngine->CopyToFront(visible);
++		fDrawingEngine->UnlockParallelAccess();
++	}
++	if (picture != NULL)
++		picture->ReleaseReference();
 +	fWindow->ResyncDrawState();
 +	fContentRegionValid = false;
 +	fVisibleContentRegionValid = false;
@@ -1974,7 +2936,7 @@ index 7c37a9b2..143947cd 100644
  								fDrawingEngine;
  			::Desktop*			fDesktop;
 diff --git a/src/servers/app/decorator/DefaultWindowBehaviour.cpp b/src/servers/app/decorator/DefaultWindowBehaviour.cpp
-index b26ffee9..30c25be5 100644
+index b26ffee9..6c9c2fb1 100644
 --- a/src/servers/app/decorator/DefaultWindowBehaviour.cpp
 +++ b/src/servers/app/decorator/DefaultWindowBehaviour.cpp
 @@ -215,10 +215,18 @@ struct DefaultWindowBehaviour::DragState : MouseTrackingState {
@@ -1997,19 +2959,20 @@ index b26ffee9..30c25be5 100644
  	virtual bool MouseDown(BMessage* message, BPoint where, bool& _unhandled)
  	{
  		// right-click while dragging shall bring the window to front
-@@ -240,6 +248,11 @@ struct DefaultWindowBehaviour::DragState : MouseTrackingState {
+@@ -240,6 +248,12 @@ struct DefaultWindowBehaviour::DragState : MouseTrackingState {
  			BPoint oldLeftTop = fWindow->Frame().LeftTop();
  
  			fBehavior.AlterDeltaForSnap(fWindow, delta, now);
 +			// (not on a mere click: only once the window moves)
 +			if (!fMoved && (delta.x != 0 || delta.y != 0)) {
 +				fMoved = true;
-+				fDesktop->BeginDragEffect(fWindow);
++				// (where the pointer holds it)
++				fDesktop->BeginDragEffect(fWindow, fLastMousePosition);
 +			}
  			fDesktop->MoveWindowBy(fWindow, delta.x, delta.y);
  
  			// constrain delta to true change in position
-@@ -247,6 +260,8 @@ struct DefaultWindowBehaviour::DragState : MouseTrackingState {
+@@ -247,6 +261,8 @@ struct DefaultWindowBehaviour::DragState : MouseTrackingState {
  		} else
  			delta = BPoint(0, 0);
  	}
@@ -2072,7 +3035,7 @@ index 3c75f75b..f268ba63 100644
  	if (drawCursor) {
  		ServerCursorReference cursorRef = fGraphicsCard->Cursor();
 diff --git a/src/servers/app/drawing/HWInterface.h b/src/servers/app/drawing/HWInterface.h
-index 54352a85..7ee34eb2 100644
+index 54352a85..f290e501 100644
 --- a/src/servers/app/drawing/HWInterface.h
 +++ b/src/servers/app/drawing/HWInterface.h
 @@ -21,7 +21,9 @@
@@ -2085,12 +3048,15 @@ index 54352a85..7ee34eb2 100644
  
  #include "IntRect.h"
  #include "BRWLocker.h"
-@@ -41,6 +43,18 @@ class ServerBitmap;
+@@ -41,6 +43,23 @@ class ServerBitmap;
  struct gbm_device;
  
  
 +// A transparent window the screen compositor blends over the desktop (see LayerWindow.h): its pixels are read as
 +// origin + y * stride + x * 4 for the SCREEN pixel (x, y), and only inside 'visible'.
++struct LayerMesh;
++
++
 +struct CompositeLayer {
 +			const uint8*		origin;
 +			uint32				stride;
@@ -2098,13 +3064,15 @@ index 54352a85..7ee34eb2 100644
 +			std::shared_ptr<void> keepAlive;
 +			// 0: the pixels' own alpha. Else every visible pixel is shown this opaque.
 +			uint8				opacity = 0;
++			// set: the pixels are drawn bent (LayerMesh.h), anywhere inside 'visible'
++			std::shared_ptr<const LayerMesh> mesh;
 +};
 +
 +
  class HWInterfaceListener {
  public:
  								HWInterfaceListener();
-@@ -180,6 +194,16 @@ public:
+@@ -180,6 +199,16 @@ public:
  	virtual	void				SetDragBitmap(const ServerBitmap* bitmap,
  									const BPoint& offsetFromCursor);
  
@@ -2121,11 +3089,140 @@ index 54352a85..7ee34eb2 100644
  	// overlay support
  	virtual overlay_token		AcquireOverlayChannel();
  	virtual void				ReleaseOverlayChannel(overlay_token token);
+diff --git a/src/servers/app/drawing/LayerMesh.h b/src/servers/app/drawing/LayerMesh.h
+new file mode 100644
+index 00000000..29ddbdee
+--- /dev/null
++++ b/src/servers/app/drawing/LayerMesh.h
+@@ -0,0 +1,116 @@
++/*
++ * A layer drawn bent: the corners of a grid over its pixels are put anywhere on the screen, and each half cell
++ * (a triangle) is filled with the pixels that belong there. Used by the wobbly windows and magic lamp effects
++ * (Effects.h).
++ */
++#ifndef LAYER_MESH_H
++#define LAYER_MESH_H
++
++
++#include <algorithm>
++#include <cmath>
++#include <vector>
++
++#include <Point.h>
++#include <Rect.h>
++
++
++struct LayerMesh {
++	int					columns, rows;		// cells
++	std::vector<BPoint>	points;				// screen positions of their corners, row by row
++	int					width, height;		// of the pixels
++	int					left, top;			// screen position of pixel (0, 0) as the layer's origin counts it
++	// which columns of each row belong to the window (its tab is narrower than its body): first, past the last
++	std::vector<std::pair<int, int> > spans;
++
++	BRect Bounds() const
++	{
++		BRect bounds(points[0], points[0]);
++		for (size_t i = 1; i < points.size(); i++) {
++			bounds.left = std::min(bounds.left, points[i].x);
++			bounds.top = std::min(bounds.top, points[i].y);
++			bounds.right = std::max(bounds.right, points[i].x);
++			bounds.bottom = std::max(bounds.bottom, points[i].y);
++		}
++		bounds.left = floorf(bounds.left);
++		bounds.top = floorf(bounds.top);
++		bounds.right = ceilf(bounds.right);
++		bounds.bottom = ceilf(bounds.bottom);
++		return bounds;
++	}
++
++	// Calls put(x, y, u, v) for every screen pixel of the clip rectangle (inclusive) that the bent window covers:
++	// (u, v) is the pixel of the window to show there. A pixel on an edge two triangles share is given once.
++	template<typename Put>
++	void ForEachPixel(int clipLeft, int clipTop, int clipRight, int clipBottom, Put put) const
++	{
++		for (int row = 0; row < rows; row++) {
++			for (int column = 0; column < columns; column++) {
++				const int at = row * (columns + 1) + column;
++				const float u0 = (float)width * column / columns, u1 = (float)width * (column + 1) / columns;
++				const float v0 = (float)height * row / rows, v1 = (float)height * (row + 1) / rows;
++				const BPoint& a = points[at];
++				const BPoint& b = points[at + 1];
++				const BPoint& c = points[at + columns + 1];
++				const BPoint& d = points[at + columns + 2];
++				_Triangle(a, BPoint(u0, v0), b, BPoint(u1, v0), d, BPoint(u1, v1),
++					clipLeft, clipTop, clipRight, clipBottom, put);
++				_Triangle(a, BPoint(u0, v0), d, BPoint(u1, v1), c, BPoint(u0, v1),
++					clipLeft, clipTop, clipRight, clipBottom, put);
++			}
++		}
++	}
++
++private:
++	template<typename Put>
++	void _Triangle(const BPoint& p0, const BPoint& t0, const BPoint& p1, const BPoint& t1, const BPoint& p2,
++		const BPoint& t2, int clipLeft, int clipTop, int clipRight, int clipBottom, Put& put) const
++	{
++		const float area = (p1.x - p0.x) * (p2.y - p0.y) - (p2.x - p0.x) * (p1.y - p0.y);
++		if (fabsf(area) < 0.01f)
++			return;
++		// how the window's pixel changes per screen pixel
++		const float dudx = ((t1.x - t0.x) * (p2.y - p0.y) - (t2.x - t0.x) * (p1.y - p0.y)) / area;
++		const float dudy = ((t2.x - t0.x) * (p1.x - p0.x) - (t1.x - t0.x) * (p2.x - p0.x)) / area;
++		const float dvdx = ((t1.y - t0.y) * (p2.y - p0.y) - (t2.y - t0.y) * (p1.y - p0.y)) / area;
++		const float dvdy = ((t2.y - t0.y) * (p1.x - p0.x) - (t1.y - t0.y) * (p2.x - p0.x)) / area;
++
++		const float minY = std::min(p0.y, std::min(p1.y, p2.y));
++		const float maxY = std::max(p0.y, std::max(p1.y, p2.y));
++		const int first = std::max(clipTop, (int)ceilf(minY - 0.5f));
++		const int last = std::min(clipBottom, (int)ceilf(maxY - 0.5f) - 1);
++		const BPoint* edges[3][2] = { { &p0, &p1 }, { &p1, &p2 }, { &p2, &p0 } };
++		for (int y = first; y <= last; y++) {
++			const float centre = y + 0.5f;
++			float from = 1e9f, to = -1e9f;
++			for (int e = 0; e < 3; e++) {
++				// (always from the upper end: both triangles of an edge get the very same x)
++				const BPoint* upper = edges[e][0];
++				const BPoint* lower = edges[e][1];
++				if (upper->y > lower->y)
++					std::swap(upper, lower);
++				if (centre < upper->y || centre >= lower->y)
++					continue;
++				const float x = upper->x + (lower->x - upper->x) * (centre - upper->y) / (lower->y - upper->y);
++				from = std::min(from, x);
++				to = std::max(to, x);
++			}
++			const int x0 = std::max(clipLeft, (int)ceilf(from - 0.5f));
++			const int x1 = std::min(clipRight, (int)ceilf(to - 0.5f) - 1);
++			if (x0 > x1)
++				continue;
++			float u = t0.x + (x0 + 0.5f - p0.x) * dudx + (centre - p0.y) * dudy;
++			float v = t0.y + (x0 + 0.5f - p0.x) * dvdx + (centre - p0.y) * dvdy;
++			for (int x = x0; x <= x1; x++, u += dudx, v += dvdx) {
++				const int column = std::max(0, std::min((int)u, width - 1));
++				const int row = std::max(0, std::min((int)v, height - 1));
++				if (row < (int)spans.size() && (column < spans[row].first || column >= spans[row].second))
++					continue;
++				put(x, y, column, row);
++			}
++		}
++	}
++};
++
++
++#endif	// LAYER_MESH_H
 diff --git a/src/servers/app/drawing/interface/linux/drm/DrmHWInterface.cpp b/src/servers/app/drawing/interface/linux/drm/DrmHWInterface.cpp
-index dd477c48..e8eb475d 100644
+index dd477c48..7bd9986c 100644
 --- a/src/servers/app/drawing/interface/linux/drm/DrmHWInterface.cpp
 +++ b/src/servers/app/drawing/interface/linux/drm/DrmHWInterface.cpp
-@@ -11,6 +11,7 @@
+@@ -5,12 +5,14 @@
+ 
+ #include <Autolock.h>
+ #include "DrmHWInterface.h"
++#include "LayerMesh.h"
+ #include "DisplayProfile.h"
+ #include "SwapChainGpuCopy.h"
+ 
  #include <BufferAllocator.h>
  
  #include "ClientMemoryAllocator.h"
@@ -2133,7 +3230,7 @@ index dd477c48..e8eb475d 100644
  #include "DrmBuffer.h"
  #include "DrmCompat.h"
  #include "DrmFlipPolicy.h"
-@@ -313,16 +314,34 @@ dpms_set_crtc_active(int fd, uint32_t crtc, uint32_t activeProp, bool active,
+@@ -313,16 +315,34 @@ dpms_set_crtc_active(int fd, uint32_t crtc, uint32_t activeProp, bool active,
  }
  
  
@@ -2171,7 +3268,7 @@ index dd477c48..e8eb475d 100644
  }
  
  
-@@ -540,7 +559,7 @@ DrmHWInterface::DrmHWInterface()
+@@ -540,7 +560,7 @@ DrmHWInterface::DrmHWInterface()
  		B_NORMAL_PRIORITY, this);
  	if (fEventThread >= 0) {
  		// Realtime when allowed, urgent display otherwise.
@@ -2180,7 +3277,7 @@ index dd477c48..e8eb475d 100644
  				< 0) {
  			set_thread_priority(fEventThread, B_URGENT_DISPLAY_PRIORITY);
  		}
-@@ -1444,6 +1463,9 @@ DrmHWInterface::_PresentOutputs()
+@@ -1444,6 +1464,9 @@ DrmHWInterface::_PresentOutputs()
  			_BlitRect(&output->pubSource, output->target, present.RectAt(j),
  				output->orientation, output->reflection);
  		}
@@ -2190,7 +3287,7 @@ index dd477c48..e8eb475d 100644
  
  		{
  			BAutolock overlays(fFloatingOverlaysLock);
-@@ -3185,6 +3207,9 @@ DrmHWInterface::_ComposeFrame(const BRegion& region)
+@@ -3185,6 +3208,9 @@ DrmHWInterface::_ComposeFrame(const BRegion& region)
  	for (int32 i = 0; i < count; i++)
  		_BlitRect(&fPubSource, target, region.RectAt(i));
  
@@ -2200,7 +3297,7 @@ index dd477c48..e8eb475d 100644
  	if (fHardwareCursorEnabled)
  		return;
  
-@@ -5044,7 +5069,7 @@ DrmHWInterface::SetDPMSMode(uint32 state)
+@@ -5044,7 +5070,7 @@ DrmHWInterface::SetDPMSMode(uint32 state)
  	// not fully on.
  	if (fEventThread >= 0) {
  		if (set_thread_priority(fEventThread, state == B_DPMS_ON
@@ -2209,7 +3306,7 @@ index dd477c48..e8eb475d 100644
  			&& state == B_DPMS_ON) {
  			set_thread_priority(fEventThread, B_URGENT_DISPLAY_PRIORITY);
  		}
-@@ -5905,6 +5930,198 @@ DrmHWInterface::_SoftCursorFrame() const
+@@ -5905,6 +5931,227 @@ DrmHWInterface::_SoftCursorFrame() const
  }
  
  
@@ -2227,6 +3324,27 @@ index dd477c48..e8eb475d 100644
 +{
 +	DrmHWInterface* drm = dynamic_cast<DrmHWInterface*>(interface);
 +	return drm != NULL && drm->BlendsLayers();
++}
++
++
++// a bent layer, inside one rectangle of the screen, over dst (whose first pixel is the screen's (dstLeft, dstTop))
++static void
++blend_mesh(const CompositeLayer& layer, const clipping_rect& r, uint8* dst, ptrdiff_t dstStride, int32 dstLeft,
++	int32 dstTop)
++{
++	const LayerMesh& mesh = *layer.mesh;
++	const uint8* source = layer.origin + (ptrdiff_t)mesh.top * layer.stride + (ptrdiff_t)mesh.left * 4;
++	const uint32 a = layer.opacity != 0 ? layer.opacity : 255;
++	const uint32 na = 255 - a;
++	mesh.ForEachPixel(r.left, r.top, r.right, r.bottom, [&](int x, int y, int u, int v) {
++		const uint8* s = source + (ptrdiff_t)v * layer.stride + (ptrdiff_t)u * 4;
++		uint8* d = dst + (ptrdiff_t)(y - dstTop) * dstStride + (ptrdiff_t)(x - dstLeft) * 4;
++		for (int c = 0; c < 3; c++) {
++			const uint32 t = s[c] * a + d[c] * na + 128;
++			d[c] = (uint8)((t + (t >> 8)) >> 8);
++		}
++		d[3] = 255;
++	});
 +}
 +
 +
@@ -2259,6 +3377,10 @@ index dd477c48..e8eb475d 100644
 +		part.IntersectWith(&wanted);
 +		for (int32 i = 0; i < part.CountRects(); i++) {
 +			const clipping_rect r = part.RectAtInt(i);
++			if (layer.mesh) {
++				blend_mesh(layer, r, bits, bytesPerRow, (int32)area.left, (int32)area.top);
++				continue;
++			}
 +			for (int32 y = r.top; y <= r.bottom; y++) {
 +				const uint8* s = layer.origin + (ptrdiff_t)y * layer.stride
 +					+ (ptrdiff_t)r.left * 4;
@@ -2364,6 +3486,10 @@ index dd477c48..e8eb475d 100644
 +		const int32 n = parts[l].CountRects();
 +		for (int32 i = 0; i < n; i++) {
 +			const clipping_rect r = parts[l].RectAtInt(i);
++			if (layer.mesh) {
++				blend_mesh(layer, r, &stage[0], stageBPR, ub.left, ub.top);
++				continue;
++			}
 +			for (int32 y = r.top; y <= r.bottom; y++) {
 +				const uint8* s = layer.origin + (ptrdiff_t)y * layer.stride
 +					+ (ptrdiff_t)r.left * 4;
@@ -2408,7 +3534,7 @@ index dd477c48..e8eb475d 100644
  void
  DrmHWInterface::_BlendCursor(RenderingBuffer* srcBg, RenderingBuffer* dst,
  	IntRect area, const BPoint& origin, int32 orientation,
-@@ -5915,6 +6132,7 @@ DrmHWInterface::_BlendCursor(RenderingBuffer* srcBg, RenderingBuffer* dst,
+@@ -5915,6 +6162,7 @@ DrmHWInterface::_BlendCursor(RenderingBuffer* srcBg, RenderingBuffer* dst,
  			|| fCursorAndDragBitmap->Bits() == NULL || !fCursorVisible)
  		return;
  
@@ -2416,7 +3542,7 @@ index dd477c48..e8eb475d 100644
  	IntRect cf = _SoftCursorFrame();
  	if (!cf.IsValid())
  		return;
-@@ -5945,6 +6163,16 @@ DrmHWInterface::_BlendCursor(RenderingBuffer* srcBg, RenderingBuffer* dst,
+@@ -5945,6 +6193,16 @@ DrmHWInterface::_BlendCursor(RenderingBuffer* srcBg, RenderingBuffer* dst,
  	crs += (top - (int32)floorf(cf.top))   * crsBPR
  		 + (left - (int32)floorf(cf.left)) * 4;
  
@@ -2433,16 +3559,21 @@ index dd477c48..e8eb475d 100644
  	// Single-buffered presents run on several threads at once.
  	pthread_mutex_lock(&fCursorBlendMutex);
  
-@@ -5955,10 +6183,27 @@ DrmHWInterface::_BlendCursor(RenderingBuffer* srcBg, RenderingBuffer* dst,
+@@ -5955,10 +6213,32 @@ DrmHWInterface::_BlendCursor(RenderingBuffer* srcBg, RenderingBuffer* dst,
  			uint8* d = dpx;
  			uint8* c = crs;
  			for (int32 x = left; x <= right; x++) {
-+				uint8 px[3] = { s[0], s[1], s[2] };
++				uint8 px[4] = { s[0], s[1], s[2], 255 };
 +				for (size_t l = 0; l < layers.size(); l++) {
 +					const int32 dx = x + (int32)origin.x;
 +					const int32 dy = y + (int32)origin.y;
 +					if (!layers[l].visible.Contains(BPoint(dx, dy)))
 +						continue;
++					if (layers[l].mesh) {
++						const clipping_rect one = { dx, dy, dx, dy };
++						blend_mesh(layers[l], one, px, 3, dx, dy);
++						continue;
++					}
 +					const uint8* p = layers[l].origin
 +						+ (ptrdiff_t)dy * layers[l].stride + (ptrdiff_t)dx * 4;
 +					const uint32 la = p[3];
@@ -2464,7 +3595,7 @@ index dd477c48..e8eb475d 100644
  				s += 4; d += 4; c += 4;
  			}
  			bg  += bgBPR;
-@@ -5999,6 +6244,9 @@ DrmHWInterface::CopyBackToFront(const BRect& frame)
+@@ -5999,6 +6279,9 @@ DrmHWInterface::CopyBackToFront(const BRect& frame)
  	if (fFrontBuffer == NULL)
  		return B_ERROR;
  
@@ -2474,7 +3605,7 @@ index dd477c48..e8eb475d 100644
  	// The event thread composes and presents the frame.
  	if (fPageFlipEnabled) {
  		_Publish(frame);
-@@ -6022,6 +6270,11 @@ DrmHWInterface::CopyBackToFront(const BRect& frame)
+@@ -6022,6 +6305,11 @@ DrmHWInterface::CopyBackToFront(const BRect& frame)
  	}
  
  	_BlitRect(&fSource, fWriteTarget, local);
@@ -2486,7 +3617,7 @@ index dd477c48..e8eb475d 100644
  
  	if (!fHardwareCursorEnabled) {
  		BAutolock overlays(fFloatingOverlaysLock);
-@@ -6044,8 +6297,10 @@ DrmHWInterface::CopyBackToFront(const BRegion& region)
+@@ -6044,8 +6332,10 @@ DrmHWInterface::CopyBackToFront(const BRegion& region)
  		return B_OK;
  
  	if (fPageFlipEnabled) {

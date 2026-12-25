@@ -11,6 +11,11 @@ What it is
   transparent dock, app drawer, tooltips; SnakeTracker 1.0.102-35 or newer uses it for its menus and the Deskbar's
   rounded corners. A window may also take the flag after it was made. Screenshots include these windows.
 
+Effects
+  Appearance has an Effects tab. "See-through windows while dragging" makes a window translucent while you move it,
+  and what moves inside it (a video, for example) goes on moving. A program that draws straight to the screen, such
+  as GLTeapot, stays solid. Wobbly windows and magic lamp minimize are listed there but not built yet.
+
 Install
   Regular V\OS:     sudo apt install ./vos-compositor_VERSION_amd64.deb      (the stock file is kept as
                                                                               /system/servers/app_server.vos-stock)
@@ -38,12 +43,13 @@ Limits
   hDesktop 1.4.37-36 or newer finds the compositor by itself; older ones need: vos-composite hdesktop
 
 Source and build
-  patches/app_server-layer-windows.patch   the change to app_server (Vitruvian branch image-267-merge, 1a3a3299): layer windows,
-                                           compositing in the DRM screen path, click-through, cursor blend. New file LayerWindow.{h,cpp}
-                                           is part of the patch.
+  patches/app_server-layer-windows.patch   the change to app_server and Appearance (Vitruvian branch image-267-merge, 1a3a3299):
+                                           layer windows, compositing in the DRM screen path, click-through, cursor blend, the
+                                           effects and the Effects tab. The new files (LayerWindow, Effects,
+                                           EffectsSettingsView) are part of the patch.
   src/vos_composite_shim.c                 the hDesktop shim (gcc -shared -fPIC -O2 -o vos_composite_shim.so src/vos_composite_shim.c)
   tests/                                   test clients (transtest, transcolor) and the QEMU click/drag helper used for the VM tests
-  build-deb.sh VERSION APP_SERVER SHIM OUTDIR   makes the package (needs dpkg-deb; run on a V\OS build host)
+  build-deb.sh VERSION APP_SERVER SHIM APPEARANCE OUTDIR   makes the package (needs dpkg-deb; run on a V\OS build host)
   The app_server binary is built from the patched Vitruvian tree; the patch is a prototype and has not been proposed upstream.
 
 Performance log (optional)

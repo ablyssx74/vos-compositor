@@ -10,7 +10,8 @@ Description: Unofficial V\OS Compositor (prototype compositing app_server for re
  the transparent-window flag their own alpha channel and blends them over the
  desktop: a real transparent hDesktop dock and app drawer, and see-through
  rounded menus and Deskbar corners with SnakeTracker 1.0.102-35 or newer.
- Works on a regular V\OS (dpkg, the stock file is kept as a diversion) and on
- the stateless one (vos-bundle, remove it to get the stock file back).
+ Appearance gets an Effects tab: see-through windows while dragging.
+ Works on a regular V\OS (dpkg, the stock files are kept as diversions) and on
+ the stateless one (vos-bundle, remove it to get the stock files back).
  PROTOTYPE: tested on NVIDIA hardware with two monitors and in a VM; rotated
  panels are not tested.

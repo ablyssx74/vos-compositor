@@ -1,6 +1,8 @@
 #!/bin/sh
 set -e
 if [ "$1" = configure ]; then
+	resattr -O -o /system/preferences/Appearance /system/preferences/Appearance || true
+	mimeset -f /system/preferences/Appearance || true
 	echo "vos-compositor: log out and in again (or reboot) for the new app_server to run; 'vos-composite status' shows which one is running."
 fi
 exit 0

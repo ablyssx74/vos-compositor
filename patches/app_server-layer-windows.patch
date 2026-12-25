@@ -1,3 +1,329 @@
+diff --git a/src/preferences/appearance/AppearanceWindow.cpp b/src/preferences/appearance/AppearanceWindow.cpp
+index 9675c47b..0179c965 100644
+--- a/src/preferences/appearance/AppearanceWindow.cpp
++++ b/src/preferences/appearance/AppearanceWindow.cpp
+@@ -21,6 +21,7 @@
+ 
+ #include "AntialiasingSettingsView.h"
+ #include "ColorsView.h"
++#include "EffectsSettingsView.h"
+ #include "FontView.h"
+ #include "LookAndFeelSettingsView.h"
+ 
+@@ -58,10 +59,13 @@ AppearanceWindow::AppearanceWindow(BRect frame)
+ 	fAntialiasingSettings = new AntialiasingSettingsView(
+ 		B_TRANSLATE("Antialiasing"));
+ 
++	fEffectsSettings = new EffectsSettingsView(B_TRANSLATE("Effects"));
++
+ 	tabView->AddTab(fFontSettings);
+ 	tabView->AddTab(fColorsView);
+ 	tabView->AddTab(fLookAndFeelSettings);
+ 	tabView->AddTab(fAntialiasingSettings);
++	tabView->AddTab(fEffectsSettings);
+ 	tabView->SetBorder(B_NO_BORDER);
+ 
+ 	_UpdateButtons();
+@@ -92,6 +96,7 @@ AppearanceWindow::MessageReceived(BMessage *message)
+ 			fColorsView->SetDefaults();
+ 			fLookAndFeelSettings->SetDefaults();
+ 			fAntialiasingSettings->SetDefaults();
++			fEffectsSettings->SetDefaults();
+ 
+ 			_UpdateButtons();
+ 			break;
+@@ -101,6 +106,7 @@ AppearanceWindow::MessageReceived(BMessage *message)
+ 			fColorsView->Revert();
+ 			fLookAndFeelSettings->Revert();
+ 			fAntialiasingSettings->Revert();
++			fEffectsSettings->Revert();
+ 
+ 			_UpdateButtons();
+ 			break;
+@@ -130,7 +136,8 @@ AppearanceWindow::_IsDefaultable() const
+ 	return fFontSettings->IsDefaultable()
+ 		|| fColorsView->IsDefaultable()
+ 		|| fLookAndFeelSettings->IsDefaultable()
+-		|| fAntialiasingSettings->IsDefaultable();
++		|| fAntialiasingSettings->IsDefaultable()
++		|| fEffectsSettings->IsDefaultable();
+ }
+ 
+ 
+@@ -144,5 +151,6 @@ AppearanceWindow::_IsRevertable() const
+ 	return fFontSettings->IsRevertable()
+ 		|| fColorsView->IsRevertable()
+ 		|| fLookAndFeelSettings->IsRevertable()
+-		|| fAntialiasingSettings->IsRevertable();
++		|| fAntialiasingSettings->IsRevertable()
++		|| fEffectsSettings->IsRevertable();
+ }
+diff --git a/src/preferences/appearance/AppearanceWindow.h b/src/preferences/appearance/AppearanceWindow.h
+index 91d60acf..2bc76347 100644
+--- a/src/preferences/appearance/AppearanceWindow.h
++++ b/src/preferences/appearance/AppearanceWindow.h
+@@ -18,6 +18,7 @@
+ #include <TabView.h>
+ 
+ class ColorsView;
++class EffectsSettingsView;
+ class AntialiasingSettingsView;
+ class FontView;
+ class LookAndFeelSettingsView;
+@@ -34,6 +35,7 @@ private:
+ 			bool					_IsRevertable() const;
+ 
+ 		ColorsView*					fColorsView;
++		EffectsSettingsView*		fEffectsSettings;
+ 		BButton*					fDefaultsButton;
+ 		BButton*					fRevertButton;
+ 
+diff --git a/src/preferences/appearance/CMakeLists.txt b/src/preferences/appearance/CMakeLists.txt
+index b1173b70..96b8afa1 100644
+--- a/src/preferences/appearance/CMakeLists.txt
++++ b/src/preferences/appearance/CMakeLists.txt
+@@ -5,6 +5,7 @@ Application(Appearance
+ 	AppearanceWindow.cpp
+ 	Colors.cpp
+ 	ColorsView.cpp
++	EffectsSettingsView.cpp
+ 	FakeScrollBar.cpp
+ 	FontSelectionView.cpp
+ 	FontView.cpp
+diff --git a/src/preferences/appearance/EffectsSettingsView.cpp b/src/preferences/appearance/EffectsSettingsView.cpp
+new file mode 100644
+index 00000000..19a4cb7c
+--- /dev/null
++++ b/src/preferences/appearance/EffectsSettingsView.cpp
+@@ -0,0 +1,186 @@
++/*
++ * The Effects tab: window effects of the compositing app_server (vos-compositor).
++ *
++ * app_server reads the settings file each time an effect starts, so a change counts at once.
++ */
++
++
++#include "EffectsSettingsView.h"
++
++#include <errno.h>
++#include <signal.h>
++#include <stdio.h>
++#include <string.h>
++#include <unistd.h>
++
++#include <Catalog.h>
++#include <CheckBox.h>
++#include <FindDirectory.h>
++#include <LayoutBuilder.h>
++#include <Path.h>
++#include <StringView.h>
++#include <Window.h>
++
++#include "AppearanceWindow.h"
++
++
++#undef B_TRANSLATION_CONTEXT
++#define B_TRANSLATION_CONTEXT "EffectsSettingsView"
++
++
++static const uint32 kMsgDragTransparency = 'efdt';
++
++
++// The compositing app_server leaves its process id in the session's runtime folder.
++static bool
++compositor_running()
++{
++	const char* formats[] = { "/run/user/%d/vos-composite", "/tmp/vos-composite-%d" };
++	for (int i = 0; i < 2; i++) {
++		char path[96];
++		snprintf(path, sizeof(path), formats[i], (int)getuid());
++		FILE* file = fopen(path, "r");
++		if (file == NULL)
++			continue;
++		int pid = 0;
++		const bool read = fscanf(file, "%d", &pid) == 1;
++		fclose(file);
++		if (read && pid > 0 && (kill(pid, 0) == 0 || errno == EPERM))
++			return true;
++	}
++	return false;
++}
++
++
++static bool
++settings_path(BPath& path)
++{
++	return find_directory(B_USER_SETTINGS_DIRECTORY, &path) == B_OK
++		&& path.Append("vos_composite_effects") == B_OK;
++}
++
++
++static bool
++read_drag_transparency()
++{
++	BPath path;
++	if (!settings_path(path))
++		return false;
++	FILE* file = fopen(path.Path(), "r");
++	if (file == NULL)
++		return false;
++	bool enabled = false;
++	char line[128];
++	while (fgets(line, sizeof(line), file) != NULL) {
++		if (strncmp(line, "drag_transparency=", 18) == 0)
++			enabled = line[18] == '1';
++	}
++	fclose(file);
++	return enabled;
++}
++
++
++EffectsSettingsView::EffectsSettingsView(const char* name)
++	:
++	BView(name, 0),
++	fSaved(read_drag_transparency()),
++	fCompositing(compositor_running())
++{
++	SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
++
++	fDragTransparency = new BCheckBox("drag", B_TRANSLATE("See-through windows while dragging"),
++		new BMessage(kMsgDragTransparency));
++	BCheckBox* wobbly = new BCheckBox("wobbly", B_TRANSLATE("Wobbly windows (not yet available)"), NULL);
++	BCheckBox* lamp = new BCheckBox("lamp", B_TRANSLATE("Magic lamp minimize (not yet available)"), NULL);
++	wobbly->SetEnabled(false);
++	lamp->SetEnabled(false);
++	fDragTransparency->SetEnabled(fCompositing);
++	_Show(fSaved);
++
++	BStringView* note = new BStringView("note", fCompositing
++		? B_TRANSLATE("What moves inside a window goes on moving while you drag it.")
++		: B_TRANSLATE("Effects need the V\\OS Compositor, which is not running."));
++
++	BLayoutBuilder::Group<>(this, B_VERTICAL, B_USE_SMALL_SPACING)
++		.SetInsets(B_USE_WINDOW_SPACING)
++		.Add(fDragTransparency)
++		.Add(wobbly)
++		.Add(lamp)
++		.AddStrut(B_USE_DEFAULT_SPACING)
++		.Add(note)
++		.AddGlue();
++}
++
++
++void
++EffectsSettingsView::AttachedToWindow()
++{
++	fDragTransparency->SetTarget(this);
++}
++
++
++void
++EffectsSettingsView::MessageReceived(BMessage* message)
++{
++	if (message->what != kMsgDragTransparency) {
++		BView::MessageReceived(message);
++		return;
++	}
++	_Write(fDragTransparency->Value() == B_CONTROL_ON);
++	Window()->PostMessage(kMsgUpdate);
++}
++
++
++void
++EffectsSettingsView::SetDefaults()
++{
++	if (!IsDefaultable())
++		return;
++	_Show(false);
++	_Write(false);
++}
++
++
++void
++EffectsSettingsView::Revert()
++{
++	if (!IsRevertable())
++		return;
++	_Show(fSaved);
++	_Write(fSaved);
++}
++
++
++bool
++EffectsSettingsView::IsDefaultable() const
++{
++	return fCompositing && fDragTransparency->Value() == B_CONTROL_ON;
++}
++
++
++bool
++EffectsSettingsView::IsRevertable() const
++{
++	return fCompositing && (fDragTransparency->Value() == B_CONTROL_ON) != fSaved;
++}
++
++
++void
++EffectsSettingsView::_Show(bool drag)
++{
++	fDragTransparency->SetValue(drag ? B_CONTROL_ON : B_CONTROL_OFF);
++}
++
++
++void
++EffectsSettingsView::_Write(bool drag)
++{
++	BPath path;
++	if (!settings_path(path))
++		return;
++	FILE* file = fopen(path.Path(), "w");
++	if (file == NULL)
++		return;
++	fprintf(file, "drag_transparency=%d\n", drag ? 1 : 0);
++	fclose(file);
++}
+diff --git a/src/preferences/appearance/EffectsSettingsView.h b/src/preferences/appearance/EffectsSettingsView.h
+new file mode 100644
+index 00000000..340d43a4
+--- /dev/null
++++ b/src/preferences/appearance/EffectsSettingsView.h
+@@ -0,0 +1,36 @@
++/*
++ * The Effects tab: window effects of the compositing app_server (vos-compositor).
++ */
++#ifndef EFFECTS_SETTINGS_VIEW_H
++#define EFFECTS_SETTINGS_VIEW_H
++
++
++#include <View.h>
++
++
++class BCheckBox;
++
++
++class EffectsSettingsView : public BView {
++public:
++								EffectsSettingsView(const char* name);
++
++	virtual	void				AttachedToWindow();
++	virtual	void				MessageReceived(BMessage* message);
++
++			void				SetDefaults();
++			void				Revert();
++			bool				IsDefaultable() const;
++			bool				IsRevertable() const;
++
++private:
++			void				_Show(bool drag);
++			void				_Write(bool drag);
++
++			BCheckBox*			fDragTransparency;
++			bool				fSaved;
++			bool				fCompositing;
++};
++
++
++#endif	// EFFECTS_SETTINGS_VIEW_H
 diff --git a/src/servers/app/AppServer.cpp b/src/servers/app/AppServer.cpp
 index 786552ab..f2e3ef46 100644
 --- a/src/servers/app/AppServer.cpp
@@ -19,19 +345,20 @@ index 786552ab..f2e3ef46 100644
  			resume_thread(spawn_thread(signal_thread, "signals",
  				B_LOW_PRIORITY, NULL));
 diff --git a/src/servers/app/CMakeLists.txt b/src/servers/app/CMakeLists.txt
-index 7f75df4e..9c0e82e1 100644
+index 7f75df4e..615e4d2a 100644
 --- a/src/servers/app/CMakeLists.txt
 +++ b/src/servers/app/CMakeLists.txt
-@@ -82,6 +82,7 @@ Server(
+@@ -82,6 +82,8 @@ Server(
  		MessageLooper.cpp
  		OffscreenServerWindow.cpp
  		OffscreenWindow.cpp
-+		LayerWindow.cpp
++		Effects.cpp
++	LayerWindow.cpp
  		OutputAddonManager.cpp
  		PictureBoundingBoxPlayer.cpp
  		ProfileMessageSupport.cpp
 diff --git a/src/servers/app/Desktop.cpp b/src/servers/app/Desktop.cpp
-index 2e8f204c..e905657d 100644
+index 2e8f204c..fb685076 100644
 --- a/src/servers/app/Desktop.cpp
 +++ b/src/servers/app/Desktop.cpp
 @@ -33,6 +33,7 @@
@@ -42,7 +369,96 @@ index 2e8f204c..e905657d 100644
  #include <Entry.h>
  #include <FindDirectory.h>
  #include <LinkSender.h>
-@@ -2439,6 +2440,20 @@ Desktop::MoveWindowBy(Window* window, float x, float y, int32 workspace)
+@@ -55,6 +56,7 @@
+ #include "AppServer.h"
+ #include "ClickTarget.h"
+ #include "DecorManager.h"
++#include "Effects.h"
+ #include "DesktopSettingsPrivate.h"
+ #include "DrawingEngine.h"
+ #include "GlobalFontManager.h"
+@@ -2311,6 +2313,8 @@ Desktop::HideWindow(Window* window, bool fromMinimize)
+ 	if (!LockAllWindows())
+ 		return;
+ 
++	_ShowAsItIs(window);
++
+ 	window->SetHidden(true);
+ 	fFocusList.RemoveWindow(window);
+ 
+@@ -2384,6 +2388,61 @@ Desktop::MinimizeWindow(Window* window, bool minimize)
+ }
+ 
+ 
++void
++Desktop::BeginDragEffect(Window* window)
++{
++	AutoWriteLocker _(fWindowLock);
++
++	Window* topWindow = window->TopLayerStackWindow();
++	if (topWindow != NULL)
++		window = topWindow;
++	// (stacked windows share a tab and border: left as they are)
++	WindowStack* stack = window->GetWindowStack();
++	if ((stack != NULL && stack->CountWindows() > 1) || !window->IsVisible())
++		return;
++
++	BRegion dirty(window->VisibleRegion());
++	if (!effects_begin_drag(this, window, fScreenRegion))
++		return;
++
++	BRegion background;
++	_RebuildClippingForAllWindows(background);
++	_SetBackground(background);
++	MarkDirty(dirty);
++	_BlendAgain(dirty);
++}
++
++
++void
++Desktop::EndDragEffect(Window* window)
++{
++	AutoWriteLocker _(fWindowLock);
++
++	Window* topWindow = window->TopLayerStackWindow();
++	if (topWindow != NULL)
++		window = topWindow;
++	_ShowAsItIs(window);
++}
++
++
++//!	The window stops being see-through, if it is one. The all window lock must be held.
++void
++Desktop::_ShowAsItIs(Window* window)
++{
++	BRegion shown(window->VisibleRegion());
++	if (!effects_end_drag(window))
++		return;
++
++	BRegion background;
++	_RebuildClippingForAllWindows(background);
++	_SetBackground(background);
++	BRegion dirty(window->VisibleRegion());
++	MarkDirty(dirty);
++	shown.Include(&dirty);
++	_BlendAgain(shown);
++}
++
++
+ void
+ Desktop::MoveWindowBy(Window* window, float x, float y, int32 workspace)
+ {
+@@ -2426,6 +2485,9 @@ Desktop::MoveWindowBy(Window* window, float x, float y, int32 workspace)
+ 
+ 	// the dirty region starts with the visible area of the window being moved
+ 	BRegion newDirtyRegion(window->VisibleRegion());
++	BRegion oldContent;
++	if (effects_is_ghost(window))
++		oldContent = window->VisibleContentRegion();
+ 
+ 	// stop direct frame buffer access
+ 	bool direct = false;
+@@ -2439,6 +2501,28 @@ Desktop::MoveWindowBy(Window* window, float x, float y, int32 workspace)
  	BRegion background;
  	_RebuildClippingForAllWindows(background);
  
@@ -52,6 +468,14 @@ index 2e8f204c..e905657d 100644
 +		_SetBackground(background);
 +		_WindowChanged(window);
 +		_BlendAgain(newDirtyRegion);
++		if (effects_is_ghost(window)) {
++			BRegion appeared(window->VisibleContentRegion());
++			BRegion before(oldContent);
++			before.OffsetBy((int32)x, (int32)y);
++			appeared.Exclude(&before);
++			if (appeared.CountRects() > 0)
++				window->ProcessDirtyRegion(appeared, appeared);
++		}
 +		if (direct) {
 +			window->ServerWindow()->HandleDirectConnection(
 +				B_DIRECT_START | B_BUFFER_MOVED | B_CLIPPING_MODIFIED);
@@ -63,7 +487,7 @@ index 2e8f204c..e905657d 100644
  	// construct the region that is possible to be blitted
  	// to move the contents of the window
  	BRegion copyRegion(window->VisibleRegion());
-@@ -2545,6 +2560,20 @@ Desktop::ResizeWindowBy(Window* window, float x, float y)
+@@ -2545,6 +2629,20 @@ Desktop::ResizeWindowBy(Window* window, float x, float y)
  	BRegion background;
  	_RebuildClippingForAllWindows(background);
  
@@ -84,7 +508,16 @@ index 2e8f204c..e905657d 100644
  	// we just care for the region outside the window
  	previouslyOccupiedRegion.Exclude(&window->VisibleRegion());
  
-@@ -2847,11 +2876,16 @@ Desktop::SetWindowLook(Window* window, window_look newLook)
+@@ -2684,6 +2782,8 @@ Desktop::RemoveWindow(Window *window)
+ 
+ 	LockAllWindows();
+ 
++	_ShowAsItIs(window);
++
+ 	// Drop our hold now: UnlockScreen() must not show a reused address.
+ 	fLockHiddenWindows.RemoveItem(window);
+ 
+@@ -2847,11 +2947,16 @@ Desktop::SetWindowLook(Window* window, window_look newLook)
  	AutoWriteLocker _(fWindowLock);
  
  	BRegion dirty;
@@ -102,7 +535,7 @@ index 2e8f204c..e905657d 100644
  
  	NotifyWindowLookChanged(window, newLook);
  }
-@@ -2963,17 +2997,24 @@ Desktop::SetWindowFeel(Window* window, window_feel newFeel)
+@@ -2963,17 +3068,24 @@ Desktop::SetWindowFeel(Window* window, window_feel newFeel)
  void
  Desktop::SetWindowFlags(Window *window, uint32 newFlags)
  {
@@ -129,7 +562,7 @@ index 2e8f204c..e905657d 100644
  }
  
  
-@@ -3003,6 +3044,9 @@ Desktop::WindowAt(BPoint where)
+@@ -3003,6 +3115,9 @@ Desktop::WindowAt(BPoint where)
  		// Locked: only unlock windows are clickable.
  		if (fScreenLocked && !IsUnlockWindow(window))
  			continue;
@@ -139,7 +572,7 @@ index 2e8f204c..e905657d 100644
  		return window->StackedWindowAt(where);
  	}
  
-@@ -4495,6 +4539,13 @@ Desktop::_ShowWindow(Window* window, bool affectsOtherWindows)
+@@ -4495,6 +4610,13 @@ Desktop::_ShowWindow(Window* window, bool affectsOtherWindows)
  
  	BRegion dirty(window->VisibleRegion());
  
@@ -153,7 +586,7 @@ index 2e8f204c..e905657d 100644
  	if (!affectsOtherWindows) {
  		// everything that is now visible in the
  		// window needs a redraw, but other windows
-@@ -4534,10 +4585,56 @@ Desktop::_HideWindow(Window* window)
+@@ -4534,10 +4656,56 @@ Desktop::_HideWindow(Window* window)
  	_SetBackground(background);
  	_WindowChanged(window);
  
@@ -210,7 +643,7 @@ index 2e8f204c..e905657d 100644
  /*!	Updates the workspaces of all subset windows with regard to the
  	specified window.
  	If newIndex is not -1, it will move all subset windows that belong to
-@@ -4871,9 +4968,32 @@ Desktop::_RebuildClippingForAllWindows(BRegion& stillAvailableOnScreen)
+@@ -4871,9 +5039,32 @@ Desktop::_RebuildClippingForAllWindows(BRegion& stillAvailableOnScreen)
  			}
  
  			// that windows region is not available on screen anymore
@@ -244,7 +677,7 @@ index 2e8f204c..e905657d 100644
  }
  
  
-@@ -4883,7 +5003,9 @@ Desktop::_TriggerWindowRedrawing(BRegion& dirtyRegion, BRegion& exposeRegion)
+@@ -4883,7 +5074,9 @@ Desktop::_TriggerWindowRedrawing(BRegion& dirtyRegion, BRegion& exposeRegion)
  	// send redraw messages to all windows intersecting the dirty region
  	for (Window* window = CurrentWindows().LastWindow(); window != NULL;
  			window = window->PreviousWindow(fCurrentWorkspace)) {
@@ -255,7 +688,7 @@ index 2e8f204c..e905657d 100644
  			&& dirtyRegion.Intersects(window->VisibleRegion().Frame()))
  			window->ProcessDirtyRegion(dirtyRegion, exposeRegion);
  	}
-@@ -4947,10 +5069,12 @@ Desktop::RebuildAndRedrawAfterWindowChange(Window* changedWindow,
+@@ -4947,10 +5140,12 @@ Desktop::RebuildAndRedrawAfterWindowChange(Window* changedWindow,
  			}
  
  			// that windows region is not available on screen anymore
@@ -269,27 +702,224 @@ index 2e8f204c..e905657d 100644
  	_SetBackground(stillAvailableOnScreen);
  	_WindowChanged(changedWindow);
  
+@@ -5347,6 +5542,10 @@ Desktop::_SetCurrentWorkspaceConfiguration()
+ void
+ Desktop::_SetWorkspace(int32 index, bool moveFocusWindow)
+ {
++	// (a window being dragged along is solid again)
++	if (Window* ghost = effects_ghost(this))
++		_ShowAsItIs(ghost);
++
+ 	ASSERT_BRW_WRITE_LOCKED(fWindowLock);
+ 
+ 	int32 previousIndex = fCurrentWorkspace;
 diff --git a/src/servers/app/Desktop.h b/src/servers/app/Desktop.h
-index 38cc2102..5530ccfd 100644
+index 38cc2102..3d8806a7 100644
 --- a/src/servers/app/Desktop.h
 +++ b/src/servers/app/Desktop.h
-@@ -417,6 +417,10 @@ private:
+@@ -243,6 +243,9 @@ public:
+ 			void				ShowWindow(Window* window);
+ 			void				HideWindow(Window* window,
+ 									bool fromMinimize = false);
++			// See-through dragging (Effects.h)
++			void				BeginDragEffect(Window* window);
++			void				EndDragEffect(Window* window);
+ 			void				MinimizeWindow(Window* window, bool minimize);
+ 
+ 	// Screen lock: only the unlock team's windows stay visible. Request*
+@@ -417,6 +420,11 @@ private:
  			void				_NotifyAllWindows();
  			void				_RebuildClippingForAllWindows(
  									BRegion& stillAvailableOnScreen);
 +			void				_PublishLayers();
++			void				_ShowAsItIs(Window* window);
 +			void				_LayerStateChanged(Window* window,
 +									const BRegion& before);
 +			void				_BlendAgain(const BRegion& region);
  			void				_TriggerWindowRedrawing(
  									BRegion& dirtyRegion, BRegion& exposeRegion);
  			void				_SetBackground(BRegion& background);
+diff --git a/src/servers/app/Effects.cpp b/src/servers/app/Effects.cpp
+new file mode 100644
+index 00000000..2cb6d1b3
+--- /dev/null
++++ b/src/servers/app/Effects.cpp
+@@ -0,0 +1,120 @@
++#include "Effects.h"
++
++#include <new>
++#include <stdio.h>
++#include <string.h>
++
++#include <FindDirectory.h>
++#include <Path.h>
++
++#include "BitmapManager.h"
++#include "DrawingEngine.h"
++#include "Desktop.h"
++#include "HWInterface.h"
++#include "LayerWindow.h"
++#include "ServerBitmap.h"
++#include "ServerWindow.h"
++#include "Window.h"
++
++
++// (guarded by the all window lock of the desktop it belongs to)
++static struct {
++	const Desktop*		desktop;
++	const Window*		window;
++} sGhost;
++
++
++// The settings file is read each time an effect starts: a change in Appearance counts at once.
++static bool
++effect_enabled(const char* name)
++{
++	BPath path;
++	if (find_directory(B_USER_SETTINGS_DIRECTORY, &path) != B_OK || path.Append("vos_composite_effects") != B_OK)
++		return false;
++	FILE* file = fopen(path.Path(), "r");
++	if (file == NULL)
++		return false;
++	const size_t length = strlen(name);
++	char line[128];
++	bool enabled = false;
++	while (fgets(line, sizeof(line), file) != NULL) {
++		if (strncmp(line, name, length) == 0 && line[length] == '=')
++			enabled = line[length + 1] == '1';
++	}
++	fclose(file);
++	return enabled;
++}
++
++
++bool
++effects_is_ghost(const Window* window)
++{
++	return window != NULL && sGhost.window == window;
++}
++
++
++Window*
++effects_ghost(const Desktop* desktop)
++{
++	return sGhost.desktop == desktop ? const_cast<Window*>(sGhost.window) : NULL;
++}
++
++
++bool
++effects_is_ghost_decorator(const Decorator* decorator)
++{
++	return decorator != NULL && sGhost.window != NULL && sGhost.window->Decorator() == decorator;
++}
++
++
++bool
++effects_begin_drag(Desktop* desktop, Window* window, const BRegion& screen)
++{
++	if (sGhost.window != NULL || window->IsLayerWindow() || window->ServerWindow()->IsDirectlyAccessing()
++		|| !layer_windows_enabled() || !composite_blends_on(desktop->HWInterface())
++		|| !effect_enabled("drag_transparency"))
++		return false;
++
++	BRegion full;
++	window->GetFullRegion(&full);
++	BRegion onScreen(full);
++	onScreen.IntersectWith(&screen);
++	if (onScreen.CountRects() == 0)
++		return false;
++	const BRect rect = full.Frame();
++	const BRect bounds = onScreen.Frame();
++
++	// what the screen shows of it now, to start with
++	UtilityBitmap* picture = new(std::nothrow) UtilityBitmap(bounds.OffsetToCopy(B_ORIGIN), B_RGBA32, 0);
++	if (picture == NULL)
++		return false;
++	bool began = false;
++	DrawingEngine* engine = desktop->GetDrawingEngine();
++	if (picture->Bits() != NULL && engine->LockExclusiveAccess()) {
++		const status_t status = engine->ReadBitmap(picture, false, bounds);
++		engine->UnlockExclusiveAccess();
++		if (status == B_OK) {
++			sGhost.desktop = desktop;
++			sGhost.window = window;
++			began = window->BeginDragLayer(rect, picture->Bits(), picture->BytesPerRow(), bounds);
++			if (!began) {
++				sGhost.desktop = NULL;
++				sGhost.window = NULL;
++			}
++		}
++	}
++	picture->ReleaseReference();
++	return began;
++}
++
++
++bool
++effects_end_drag(Window* window)
++{
++	if (!effects_is_ghost(window))
++		return false;
++	sGhost.desktop = NULL;
++	sGhost.window = NULL;
++	window->EndDragLayer();
++	return true;
++}
+diff --git a/src/servers/app/Effects.h b/src/servers/app/Effects.h
+new file mode 100644
+index 00000000..92f6368f
+--- /dev/null
++++ b/src/servers/app/Effects.h
+@@ -0,0 +1,43 @@
++/*
++ * Window effects of the compositing app_server, switched on in Appearance's Effects tab.
++ *
++ * See-through dragging: while a window is moved by its tab or border it is a layer (see LayerWindow.h): it draws
++ * into pixels of its own, which are blended partly over the desktop, so what is under it shows and is drawn, and
++ * what moves inside it goes on moving.
++ *
++ * Nothing here adds a member to a class: decorator add-ons know the layout of Desktop and Window.
++ */
++#ifndef EFFECTS_H
++#define EFFECTS_H
++
++
++#include <Region.h>
++
++
++class Desktop;
++class HWInterface;
++class Window;
++class Decorator;
++
++
++// how much of a dragged window shows (of 255)
++static const uint8 kEffectDragOpacity = 178;
++
++
++// defined by the DRM driver: whether it can blend layers on this screen
++bool composite_blends_on(HWInterface* interface);
++
++// the window that is dragged see-through now
++bool effects_is_ghost(const Window* window);
++// (themes redraw their window on their own, e.g. after a move)
++bool	effects_is_ghost_decorator(const Decorator* decorator);
++// that window, if it is on desktop, or NULL
++Window* effects_ghost(const Desktop* desktop);
++
++// All windows of desktop must be locked for writing. Begin returns whether window is see-through now,
++// end whether it was.
++bool effects_begin_drag(Desktop* desktop, Window* window, const BRegion& screen);
++bool effects_end_drag(Window* window);
++
++
++#endif	// EFFECTS_H
 diff --git a/src/servers/app/LayerWindow.cpp b/src/servers/app/LayerWindow.cpp
 new file mode 100644
-index 00000000..e50e8d4c
+index 00000000..22ac86d2
 --- /dev/null
 +++ b/src/servers/app/LayerWindow.cpp
-@@ -0,0 +1,628 @@
+@@ -0,0 +1,699 @@
 +/*
 + * Prototype: transparent ("layer") windows for the stateless V\OS app_server. See LayerWindow.h.
 + */
@@ -311,6 +941,8 @@ index 00000000..e50e8d4c
 +#include <new>
 +
 +#include "DrawingEngine.h"
++#include "Effects.h"
++#include "ServerWindow.h"
 +#include <WindowPrivate.h>
 +
 +#include "Desktop.h"
@@ -791,6 +1423,10 @@ index 00000000..e50e8d4c
 +void
 +Window::_UpdateLayer()
 +{
++	// (while it is dragged see-through, its layer is the effect's)
++	if (effects_is_ghost(this))
++		return;
++
 +	const bool wanted = WantsLayer(fOriginalFlags, fLook);
 +	if (wanted == IsLayerWindow() || fDesktop == NULL)
 +		return;
@@ -825,7 +1461,7 @@ index 00000000..e50e8d4c
 +bool
 +Window::PassesMouseThrough(const BPoint& where) const
 +{
-+	if (fLayer == NULL)
++	if (fLayer == NULL || effects_is_ghost(this))
 +		return false;
 +	const std::shared_ptr<LayerStore> current = fLayer->store;
 +	const int32 x = (int32)floorf(where.x) - (int32)fFrame.left;
@@ -841,13 +1477,14 @@ index 00000000..e50e8d4c
 +void
 +Window::_SyncLayer()
 +{
-+	const int32 width = (int32)fFrame.Width() + 1;
-+	const int32 height = (int32)fFrame.Height() + 1;
++	const BRect rect = fLayer->RectFor(fFrame);
++	const int32 width = (int32)rect.Width() + 1;
++	const int32 height = (int32)rect.Height() + 1;
 +	const bool resized = width != fLayer->store->width
 +		|| height != fLayer->store->height;
 +
-+	if (!resized && fLayer->buffer.IsAt(fLayer->store, (int32)fFrame.left,
-+			(int32)fFrame.top))
++	if (!resized && fLayer->buffer.IsAt(fLayer->store, (int32)rect.left,
++			(int32)rect.top))
 +		return;
 +
 +	// A client thread may be drawing into the current store right now (it holds
@@ -867,7 +1504,7 @@ index 00000000..e50e8d4c
 +		if (resized)
 +			fresh->TakeFrom(*old);
 +		fLayer->store = fresh;
-+		fLayer->buffer.Set(fresh, (int32)fFrame.left, (int32)fFrame.top);
++		fLayer->buffer.Set(fresh, (int32)rect.left, (int32)rect.top);
 +		fLayer->hardware.UnlockExclusiveAccess();
 +	}
 +
@@ -888,16 +1525,17 @@ index 00000000..e50e8d4c
 +	if (fLayer == NULL)
 +		return;
 +	const std::shared_ptr<LayerStore> store = fLayer->store;
-+	const int32 left = (int32)fFrame.left, top = (int32)fFrame.top;
++	const BRect rect = fLayer->RectFor(fFrame);
++	const int32 left = (int32)rect.left, top = (int32)rect.top;
 +	const int32 count = region.CountRects();
 +	for (int32 i = 0; i < count; i++) {
-+		clipping_rect rect = region.RectAtInt(i);
-+		int32 x0 = rect.left < left ? left : rect.left;
-+		int32 y0 = rect.top < top ? top : rect.top;
-+		int32 x1 = rect.right > left + store->width - 1
-+			? left + store->width - 1 : rect.right;
-+		int32 y1 = rect.bottom > top + store->height - 1
-+			? top + store->height - 1 : rect.bottom;
++		clipping_rect part = region.RectAtInt(i);
++		int32 x0 = part.left < left ? left : part.left;
++		int32 y0 = part.top < top ? top : part.top;
++		int32 x1 = part.right > left + store->width - 1
++			? left + store->width - 1 : part.right;
++		int32 y1 = part.bottom > top + store->height - 1
++			? top + store->height - 1 : part.bottom;
 +		if (x1 < x0 || y1 < y0)
 +			continue;
 +		const clipping_rect local = { x0 - left, y0 - top, x1 - left, y1 - top };
@@ -912,18 +1550,81 @@ index 00000000..e50e8d4c
 +	_SyncLayer();
 +	// (the address the screen's pixel (0, 0) would have, as LayerBuffer::Bits())
 +	layer.origin = fLayer->store->shown
-+		- (ptrdiff_t)(int32)fFrame.top * fLayer->store->stride
-+		- (ptrdiff_t)(int32)fFrame.left * 4;
++		- (ptrdiff_t)(int32)fLayer->RectFor(fFrame).top * fLayer->store->stride
++		- (ptrdiff_t)(int32)fLayer->RectFor(fFrame).left * 4;
 +	layer.stride = fLayer->store->stride;
 +	layer.visible = VisibleRegion();
 +	layer.keepAlive = fLayer->store;
++	layer.opacity = effects_is_ghost(this) ? kEffectDragOpacity : 0;
++}
++
++
++// #pragma mark - a window dragged see-through (Effects.h)
++
++
++/*!	Gives an ordinary window pixels of its own, tab and border included, for as long as it is dragged. It goes on
++	drawing into them. They start as pixels (what the screen shows in pixelsRect), so nothing has to be drawn
++	again; the decorator does not draw meanwhile. The caller holds all windows locked.
++*/
++bool
++Window::BeginDragLayer(const BRect& rect, const uint8* pixels, uint32 stride, const BRect& pixelsRect)
++{
++	if (IsLayerWindow() || fDesktop == NULL)
++		return false;
++	LayerSurface* surface = new(std::nothrow) LayerSurface(fDesktop->HWInterface(), rect);
++	if (surface == NULL || surface->store == NULL || surface->store->bits == NULL
++			|| surface->store->shown == NULL || surface->engine == NULL) {
++		if (surface != NULL)
++			delete surface->engine;
++		delete surface;
++		return false;
++	}
++	surface->outLeft = fFrame.left - rect.left;
++	surface->outTop = fFrame.top - rect.top;
++	surface->outRight = rect.right - fFrame.right;
++	surface->outBottom = rect.bottom - fFrame.bottom;
++
++	LayerStore& store = *surface->store;
++	const int32 x = (int32)(pixelsRect.left - rect.left), y = (int32)(pixelsRect.top - rect.top);
++	const size_t row = (size_t)(pixelsRect.IntegerWidth() + 1) * 4;
++	for (int32 line = 0; line <= pixelsRect.IntegerHeight(); line++) {
++		const size_t at = (size_t)(y + line) * store.stride + (size_t)x * 4;
++		memcpy(store.bits + at, pixels + (size_t)line * stride, row);
++		memcpy(store.shown + at, pixels + (size_t)line * stride, row);
++	}
++
++	// a plane of its own would be on top of everything
++	ReleaseOverlay(false);
++
++	fScreenEngine.SetTo(fDrawingEngine.Detach());
++	fDrawingEngine.SetTo(surface->engine);
++	fLayer.reset(surface);
++	fWindow->ResyncDrawState();
++	fContentRegionValid = false;
++	fVisibleContentRegionValid = false;
++	fEffectiveDrawingRegionValid = false;
++	return true;
++}
++
++
++void
++Window::EndDragLayer()
++{
++	if (!IsLayerWindow())
++		return;
++	fDrawingEngine.SetTo(fScreenEngine.Detach());
++	fLayer.reset();
++	fWindow->ResyncDrawState();
++	fContentRegionValid = false;
++	fVisibleContentRegionValid = false;
++	fEffectiveDrawingRegionValid = false;
 +}
 diff --git a/src/servers/app/LayerWindow.h b/src/servers/app/LayerWindow.h
 new file mode 100644
-index 00000000..e473f46a
+index 00000000..7a4bfaae
 --- /dev/null
 +++ b/src/servers/app/LayerWindow.h
-@@ -0,0 +1,148 @@
+@@ -0,0 +1,154 @@
 +/*
 + * Prototype: transparent ("layer") windows for the stateless V\OS app_server.
 + *
@@ -1068,6 +1769,12 @@ index 00000000..e473f46a
 +			LayerBuffer			buffer;
 +			LayerHWInterface	hardware;
 +			DrawingEngine*		engine;
++			// how far the layer reaches beyond the window's frame
++			float				outLeft = 0, outTop = 0, outRight = 0, outBottom = 0;
++
++			BRect				RectFor(const BRect& frame) const
++									{ return BRect(frame.left - outLeft, frame.top - outTop,
++										frame.right + outRight, frame.bottom + outBottom); }
 +};
 +
 +
@@ -1098,7 +1805,7 @@ index 36738dd5..cef63b3f 100644
  
  			if (status == B_OK && !fWindow->IsOffscreenWindow())
 diff --git a/src/servers/app/Window.cpp b/src/servers/app/Window.cpp
-index 04c455d0..41fc9815 100644
+index 04c455d0..f6b9ea3a 100644
 --- a/src/servers/app/Window.cpp
 +++ b/src/servers/app/Window.cpp
 @@ -15,6 +15,7 @@
@@ -1109,7 +1816,24 @@ index 04c455d0..41fc9815 100644
  
  #include <new>
  #include <stdio.h>
-@@ -460,7 +461,9 @@ Window::VisibleContentRegion()
+@@ -32,6 +33,7 @@
+ #include "ClickTarget.h"
+ #include "Decorator.h"
+ #include "DecorManager.h"
++#include "Effects.h"
+ #include "Desktop.h"
+ #include "DrawingEngine.h"
+ #include "HWInterface.h"
+@@ -316,7 +318,7 @@ Window::BitmapOverlayEnabled()
+ bool
+ Window::IsRectFullyVisible(View* view, const BRect& screenRect)
+ {
+-	if (!IsVisible())
++	if (!IsVisible() || IsLayerWindow())
+ 		return false;
+ 
+ 	if (!fContentRegionValid)
+@@ -460,7 +462,9 @@ Window::VisibleContentRegion()
  	// regions expected to be locked
  	if (!fVisibleContentRegionValid) {
  		GetContentRegion(&fVisibleContentRegion);
@@ -1120,7 +1844,7 @@ index 04c455d0..41fc9815 100644
  	}
  	return fVisibleContentRegion;
  }
-@@ -1518,6 +1521,7 @@ void
+@@ -1518,6 +1522,7 @@ void
  Window::SetLook(window_look look, BRegion* updateRegion)
  {
  	fLook = look;
@@ -1128,7 +1852,7 @@ index 04c455d0..41fc9815 100644
  
  	fContentRegionValid = false;
  		// maybe a resize handle was added...
-@@ -1587,6 +1591,7 @@ Window::SetFlags(uint32 flags, BRegion* updateRegion)
+@@ -1587,6 +1592,7 @@ Window::SetFlags(uint32 flags, BRegion* updateRegion)
  	fFlags = flags & ValidWindowFlags(fFeel);
  	if (!IsNormal())
  		fFlags |= B_SAME_POSITION_IN_ALL_WORKSPACES;
@@ -1136,7 +1860,7 @@ index 04c455d0..41fc9815 100644
  
  	if ((fFlags & B_SAME_POSITION_IN_ALL_WORKSPACES) != 0)
  		_PropagatePosition();
-@@ -2010,6 +2015,8 @@ Window::_TriggerContentRedraw(BRegion& dirty, const BRegion& expose)
+@@ -2010,6 +2016,8 @@ Window::_TriggerContentRedraw(BRegion& dirty, const BRegion& expose)
  			// the server background waits for the client's redraw
  			fExposeHold.Include(&expose);
  			_SetExposeHold();
@@ -1145,7 +1869,27 @@ index 04c455d0..41fc9815 100644
  			fTopView->Draw(fDrawingEngine.Get(), &expose, &fContentRegion, true);
  			fDrawingEngine->SetCopyToFrontEnabled(copyToFrontEnabled);
  			fDrawingEngine->UnlockParallelAccess();
-@@ -2224,6 +2231,11 @@ Window::BeginUpdate(BPrivate::PortLink& link)
+@@ -2026,7 +2034,8 @@ void
+ Window::DrawExposedBorder(BRegion& dirty)
+ {
+ 	::Decorator* decorator = Decorator();
+-	if (decorator == NULL || !IsVisible() || TopLayerStackWindow() != this)
++	if (decorator == NULL || !IsVisible() || TopLayerStackWindow() != this
++		|| effects_is_ghost(this))
+ 		return;
+ 
+ 	BRegion border;
+@@ -2060,7 +2069,8 @@ Window::_DrawBorder()
+ 	// in respond to a REDRAW message having been received, the
+ 	// clipping lock is held for reading
+ 	::Decorator* decorator = Decorator();
+-	if (!decorator)
++	// (the decorator draws to the screen, which a window dragged see-through does not own)
++	if (!decorator || effects_is_ghost(this))
+ 		return;
+ 
+ 	// construct the region of the border that needs redrawing
+@@ -2224,6 +2234,11 @@ Window::BeginUpdate(BPrivate::PortLink& link)
  	fDrawingEngine->SetCopyToFrontEnabled(false);
  
  	if (fDrawingEngine->LockParallelAccess()) {
@@ -1157,7 +1901,7 @@ index 04c455d0..41fc9815 100644
  		fTopView->Draw(GetDrawingEngine(), dirty, &fContentRegion, true);
  
  		fDrawingEngine->UnlockParallelAccess();
-@@ -2268,6 +2280,13 @@ Window::EndUpdate()
+@@ -2268,6 +2283,13 @@ Window::EndUpdate()
  		if (dirty)
  			dirty->IntersectWith(&VisibleContentRegion());
  
@@ -1172,7 +1916,7 @@ index 04c455d0..41fc9815 100644
  		// the exclusive lock, so hold the parallel lock across it.
  		if (fDrawingEngine->LockParallelAccess()) {
 diff --git a/src/servers/app/Window.h b/src/servers/app/Window.h
-index 7c37a9b2..b9e13b7d 100644
+index 7c37a9b2..143947cd 100644
 --- a/src/servers/app/Window.h
 +++ b/src/servers/app/Window.h
 @@ -16,6 +16,8 @@
@@ -1211,7 +1955,7 @@ index 7c37a9b2..b9e13b7d 100644
  
  			void				GetEffectiveDrawingRegion(View* view,
  									BRegion& region);
-@@ -433,6 +448,11 @@ protected:
+@@ -433,6 +448,17 @@ protected:
  								fWindowBehaviour;
  			ObjectDeleter<View>	fTopView;
  			::ServerWindow*		fWindow;
@@ -1220,9 +1964,94 @@ index 7c37a9b2..b9e13b7d 100644
 +			ObjectDeleter<DrawingEngine> fScreenEngine;
 +			void				_UpdateLayer();
 +			void				_SyncLayer();
++public:
++			// while dragged see-through (Effects.h)
++			bool				BeginDragLayer(const BRect& rect, const uint8* pixels, uint32 stride,
++									const BRect& pixelsRect);
++			void				EndDragLayer();
++private:
  			ObjectDeleter<DrawingEngine>
  								fDrawingEngine;
  			::Desktop*			fDesktop;
+diff --git a/src/servers/app/decorator/DefaultWindowBehaviour.cpp b/src/servers/app/decorator/DefaultWindowBehaviour.cpp
+index b26ffee9..30c25be5 100644
+--- a/src/servers/app/decorator/DefaultWindowBehaviour.cpp
++++ b/src/servers/app/decorator/DefaultWindowBehaviour.cpp
+@@ -215,10 +215,18 @@ struct DefaultWindowBehaviour::DragState : MouseTrackingState {
+ 		bool activateOnMouseUp, bool minimizeCheckOnMouseUp)
+ 		:
+ 		MouseTrackingState(behavior, where, activateOnMouseUp,
+-			minimizeCheckOnMouseUp)
++			minimizeCheckOnMouseUp),
++		fMoved(false)
+ 	{
+ 	}
+ 
++	virtual void ExitState(State* nextState)
++	{
++		if (fMoved)
++			fDesktop->EndDragEffect(fWindow);
++		MouseTrackingState::ExitState(nextState);
++	}
++
+ 	virtual bool MouseDown(BMessage* message, BPoint where, bool& _unhandled)
+ 	{
+ 		// right-click while dragging shall bring the window to front
+@@ -240,6 +248,11 @@ struct DefaultWindowBehaviour::DragState : MouseTrackingState {
+ 			BPoint oldLeftTop = fWindow->Frame().LeftTop();
+ 
+ 			fBehavior.AlterDeltaForSnap(fWindow, delta, now);
++			// (not on a mere click: only once the window moves)
++			if (!fMoved && (delta.x != 0 || delta.y != 0)) {
++				fMoved = true;
++				fDesktop->BeginDragEffect(fWindow);
++			}
+ 			fDesktop->MoveWindowBy(fWindow, delta.x, delta.y);
+ 
+ 			// constrain delta to true change in position
+@@ -247,6 +260,8 @@ struct DefaultWindowBehaviour::DragState : MouseTrackingState {
+ 		} else
+ 			delta = BPoint(0, 0);
+ 	}
++
++	bool	fMoved;
+ };
+ 
+ 
+diff --git a/src/servers/app/decorator/TabDecorator.cpp b/src/servers/app/decorator/TabDecorator.cpp
+index 1f986fbc..8f9444ff 100644
+--- a/src/servers/app/decorator/TabDecorator.cpp
++++ b/src/servers/app/decorator/TabDecorator.cpp
+@@ -18,6 +18,7 @@
+ /*!	Decorator made up of tabs */
+ 
+ 
++#include "Effects.h"
+ #include "TabDecorator.h"
+ 
+ #include <algorithm>
+@@ -98,6 +99,10 @@ TabDecorator::~TabDecorator()
+ void
+ TabDecorator::Draw(BRect updateRect)
+ {
++	// the drawing engine is the screen's, which a window dragged see-through does not own
++	if (effects_is_ghost_decorator(this))
++		return;
++
+ 	STRACE(("TabDecorator::Draw(BRect "
+ 		"updateRect(l:%.1f, t:%.1f, r:%.1f, b:%.1f))\n",
+ 		updateRect.left, updateRect.top, updateRect.right, updateRect.bottom));
+@@ -117,6 +122,10 @@ TabDecorator::Draw(BRect updateRect)
+ void
+ TabDecorator::Draw()
+ {
++	// the drawing engine is the screen's, which a window dragged see-through does not own
++	if (effects_is_ghost_decorator(this))
++		return;
++
+ 	STRACE(("TabDecorator: Draw()"));
+ 
+ 	fDrawingEngine->SetDrawState(&fDrawState);
 diff --git a/src/servers/app/drawing/DrawingEngine.cpp b/src/servers/app/drawing/DrawingEngine.cpp
 index 3c75f75b..f268ba63 100644
 --- a/src/servers/app/drawing/DrawingEngine.cpp
@@ -1243,7 +2072,7 @@ index 3c75f75b..f268ba63 100644
  	if (drawCursor) {
  		ServerCursorReference cursorRef = fGraphicsCard->Cursor();
 diff --git a/src/servers/app/drawing/HWInterface.h b/src/servers/app/drawing/HWInterface.h
-index 54352a85..13487529 100644
+index 54352a85..7ee34eb2 100644
 --- a/src/servers/app/drawing/HWInterface.h
 +++ b/src/servers/app/drawing/HWInterface.h
 @@ -21,7 +21,9 @@
@@ -1256,7 +2085,7 @@ index 54352a85..13487529 100644
  
  #include "IntRect.h"
  #include "BRWLocker.h"
-@@ -41,6 +43,16 @@ class ServerBitmap;
+@@ -41,6 +43,18 @@ class ServerBitmap;
  struct gbm_device;
  
  
@@ -1267,13 +2096,15 @@ index 54352a85..13487529 100644
 +			uint32				stride;
 +			BRegion				visible;
 +			std::shared_ptr<void> keepAlive;
++			// 0: the pixels' own alpha. Else every visible pixel is shown this opaque.
++			uint8				opacity = 0;
 +};
 +
 +
  class HWInterfaceListener {
  public:
  								HWInterfaceListener();
-@@ -180,6 +192,16 @@ public:
+@@ -180,6 +194,16 @@ public:
  	virtual	void				SetDragBitmap(const ServerBitmap* bitmap,
  									const BPoint& offsetFromCursor);
  
@@ -1291,7 +2122,7 @@ index 54352a85..13487529 100644
  	virtual overlay_token		AcquireOverlayChannel();
  	virtual void				ReleaseOverlayChannel(overlay_token token);
 diff --git a/src/servers/app/drawing/interface/linux/drm/DrmHWInterface.cpp b/src/servers/app/drawing/interface/linux/drm/DrmHWInterface.cpp
-index dd477c48..a85c1441 100644
+index dd477c48..e8eb475d 100644
 --- a/src/servers/app/drawing/interface/linux/drm/DrmHWInterface.cpp
 +++ b/src/servers/app/drawing/interface/linux/drm/DrmHWInterface.cpp
 @@ -11,6 +11,7 @@
@@ -1378,10 +2209,27 @@ index dd477c48..a85c1441 100644
  			&& state == B_DPMS_ON) {
  			set_thread_priority(fEventThread, B_URGENT_DISPLAY_PRIORITY);
  		}
-@@ -5905,6 +5930,181 @@ DrmHWInterface::_SoftCursorFrame() const
+@@ -5905,6 +5930,198 @@ DrmHWInterface::_SoftCursorFrame() const
  }
  
  
++bool
++DrmHWInterface::BlendsLayers() const
++{
++	return fPanelOrientation == PANEL_ORIENTATION_NORMAL
++		&& fPanelReflection == B_PANEL_REFLECTION_NONE;
++}
++
++
++// Layers are blended only on screens that are neither turned nor mirrored.
++bool
++composite_blends_on(HWInterface* interface)
++{
++	DrmHWInterface* drm = dynamic_cast<DrmHWInterface*>(interface);
++	return drm != NULL && drm->BlendsLayers();
++}
++
++
 +void
 +DrmHWInterface::SetCompositeLayers(std::vector<CompositeLayer>& layers)
 +{
@@ -1418,7 +2266,7 @@ index dd477c48..a85c1441 100644
 +					+ (ptrdiff_t)(y - (int32)area.top) * bytesPerRow
 +					+ (ptrdiff_t)(r.left - (int32)area.left) * 4;
 +				for (int32 x = r.left; x <= r.right; x++, s += 4, d += 4) {
-+					const uint32 a = s[3];
++					const uint32 a = layer.opacity != 0 ? layer.opacity : s[3];
 +					if (a == 0)
 +						continue;
 +					const uint32 na = 255 - a;
@@ -1522,7 +2370,7 @@ index dd477c48..a85c1441 100644
 +				uint8* d = &stage[(y - ub.top) * stageBPR
 +					+ (r.left - ub.left) * 4];
 +				for (int32 x = r.left; x <= r.right; x++, s += 4, d += 4) {
-+					const uint32 a = s[3];
++					const uint32 a = layer.opacity != 0 ? layer.opacity : s[3];
 +					if (a == 0)
 +						continue;
 +					if (a == 255) {
@@ -1560,7 +2408,7 @@ index dd477c48..a85c1441 100644
  void
  DrmHWInterface::_BlendCursor(RenderingBuffer* srcBg, RenderingBuffer* dst,
  	IntRect area, const BPoint& origin, int32 orientation,
-@@ -5915,6 +6115,7 @@ DrmHWInterface::_BlendCursor(RenderingBuffer* srcBg, RenderingBuffer* dst,
+@@ -5915,6 +6132,7 @@ DrmHWInterface::_BlendCursor(RenderingBuffer* srcBg, RenderingBuffer* dst,
  			|| fCursorAndDragBitmap->Bits() == NULL || !fCursorVisible)
  		return;
  
@@ -1568,7 +2416,7 @@ index dd477c48..a85c1441 100644
  	IntRect cf = _SoftCursorFrame();
  	if (!cf.IsValid())
  		return;
-@@ -5945,6 +6146,16 @@ DrmHWInterface::_BlendCursor(RenderingBuffer* srcBg, RenderingBuffer* dst,
+@@ -5945,6 +6163,16 @@ DrmHWInterface::_BlendCursor(RenderingBuffer* srcBg, RenderingBuffer* dst,
  	crs += (top - (int32)floorf(cf.top))   * crsBPR
  		 + (left - (int32)floorf(cf.left)) * 4;
  
@@ -1585,7 +2433,7 @@ index dd477c48..a85c1441 100644
  	// Single-buffered presents run on several threads at once.
  	pthread_mutex_lock(&fCursorBlendMutex);
  
-@@ -5955,10 +6166,27 @@ DrmHWInterface::_BlendCursor(RenderingBuffer* srcBg, RenderingBuffer* dst,
+@@ -5955,10 +6183,27 @@ DrmHWInterface::_BlendCursor(RenderingBuffer* srcBg, RenderingBuffer* dst,
  			uint8* d = dpx;
  			uint8* c = crs;
  			for (int32 x = left; x <= right; x++) {
@@ -1616,7 +2464,7 @@ index dd477c48..a85c1441 100644
  				s += 4; d += 4; c += 4;
  			}
  			bg  += bgBPR;
-@@ -5999,6 +6227,9 @@ DrmHWInterface::CopyBackToFront(const BRect& frame)
+@@ -5999,6 +6244,9 @@ DrmHWInterface::CopyBackToFront(const BRect& frame)
  	if (fFrontBuffer == NULL)
  		return B_ERROR;
  
@@ -1626,7 +2474,7 @@ index dd477c48..a85c1441 100644
  	// The event thread composes and presents the frame.
  	if (fPageFlipEnabled) {
  		_Publish(frame);
-@@ -6022,6 +6253,11 @@ DrmHWInterface::CopyBackToFront(const BRect& frame)
+@@ -6022,6 +6270,11 @@ DrmHWInterface::CopyBackToFront(const BRect& frame)
  	}
  
  	_BlitRect(&fSource, fWriteTarget, local);
@@ -1638,7 +2486,7 @@ index dd477c48..a85c1441 100644
  
  	if (!fHardwareCursorEnabled) {
  		BAutolock overlays(fFloatingOverlaysLock);
-@@ -6044,8 +6280,10 @@ DrmHWInterface::CopyBackToFront(const BRegion& region)
+@@ -6044,8 +6297,10 @@ DrmHWInterface::CopyBackToFront(const BRegion& region)
  		return B_OK;
  
  	if (fPageFlipEnabled) {
@@ -1651,10 +2499,18 @@ index dd477c48..a85c1441 100644
  		_Wake();
  		return B_OK;
 diff --git a/src/servers/app/drawing/interface/linux/drm/DrmHWInterface.h b/src/servers/app/drawing/interface/linux/drm/DrmHWInterface.h
-index 8208b4a0..350383bf 100644
+index 8208b4a0..26760041 100644
 --- a/src/servers/app/drawing/interface/linux/drm/DrmHWInterface.h
 +++ b/src/servers/app/drawing/interface/linux/drm/DrmHWInterface.h
-@@ -643,6 +643,18 @@ private:
+@@ -337,6 +337,7 @@ private:
+ 
+ class DrmHWInterface : public HWInterface {
+ public:
++			bool				BlendsLayers() const;
+ 								DrmHWInterface();
+ 	virtual						~DrmHWInterface();
+ 
+@@ -643,6 +644,18 @@ private:
  									const BRect& frame, int32 orientation,
  									int32 reflection);
  
@@ -1673,7 +2529,7 @@ index 8208b4a0..350383bf 100644
  			// srcBg and area are the output's own; origin is where the
  			// output sits on the desktop.
  			void				_BlendCursor(RenderingBuffer* srcBg,
-@@ -816,6 +828,9 @@ private:
+@@ -816,6 +829,9 @@ private:
  			// held across a LockExclusiveAccess: the flip handler runs on
  			// the event thread and must not block on the mode lock, which
  			// SetMode() holds while it waits for that very handler.

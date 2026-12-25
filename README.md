@@ -44,13 +44,14 @@ If the desktop does not start
   Stateless: boot the entry with vos.no-bundles, then: sudo vos-bundle remove vos-compositor
 
 Limits
+  From 0.1.0-13 it needs V\OS with vos-abi-2 (Stateless r61 or newer); 0.1.0-13 itself was tested in a QEMU VM only.
   Prototype. Tested in a QEMU VM and on real hardware (NVIDIA, two monitors). Not tested: rotated panels. For Debian trixie only: the forky (`testing`) images have other libraries, and the package refuses to install there. After an
   image/system upgrade the installed
   app_server may no longer match the system's libbe: install the vos-compositor built for that version (or remove it).
   hDesktop 1.4.37-36 or newer finds the compositor by itself; older ones need: vos-composite hdesktop
 
 Source and build
-  patches/app_server-layer-windows.patch   the change to app_server and Appearance (Vitruvian branch image-267-merge, 1a3a3299):
+  patches/app_server-layer-windows.patch   the change to app_server and Appearance (Vitruvian branch image-267-merge, 22772af3):
                                            layer windows, compositing in the DRM screen path, click-through, cursor blend, the
                                            effects and the Effects tab. The new files (LayerWindow, LayerMesh, Effects,
                                            EffectsSettingsView) are part of the patch.

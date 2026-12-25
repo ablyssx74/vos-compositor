@@ -3,7 +3,7 @@ Version: @VERSION@
 Section: x11
 Priority: optional
 Architecture: amd64
-Depends: vos (>= 0.7.0), libicu76
+Depends: vos (>= 0.7.0), vos-abi-2, libicu76
 Maintainer: Unofficial V\OS Stateless <noreply@invalid>
 Description: Unofficial V\OS Compositor (prototype compositing app_server for real transparency)
  Replaces /system/servers/app_server with a build that gives windows made with

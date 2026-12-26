@@ -535,7 +535,7 @@ index 7f75df4e..615e4d2a 100644
  		PictureBoundingBoxPlayer.cpp
  		ProfileMessageSupport.cpp
 diff --git a/src/servers/app/Desktop.cpp b/src/servers/app/Desktop.cpp
-index 7494e2f4..09476bfe 100644
+index 7494e2f4..4484b540 100644
 --- a/src/servers/app/Desktop.cpp
 +++ b/src/servers/app/Desktop.cpp
 @@ -33,6 +33,7 @@
@@ -798,12 +798,12 @@ index 7494e2f4..09476bfe 100644
  	// the dirty region starts with the visible area of the window being moved
  	BRegion newDirtyRegion(window->VisibleRegion());
 +	BRegion oldContent;
-+	if (effects_is_ghost(window))
++	if (window->IsLayerWindow())
 +		oldContent = window->VisibleContentRegion();
  
  	// stop direct frame buffer access
  	bool direct = false;
-@@ -2431,6 +2647,28 @@ Desktop::MoveWindowBy(Window* window, float x, float y, int32 workspace)
+@@ -2431,6 +2647,29 @@ Desktop::MoveWindowBy(Window* window, float x, float y, int32 workspace)
  	BRegion background;
  	_RebuildClippingForAllWindows(background);
  
@@ -813,7 +813,8 @@ index 7494e2f4..09476bfe 100644
 +		_SetBackground(background);
 +		_WindowChanged(window);
 +		_BlendAgain(newDirtyRegion);
-+		if (effects_is_ghost(window)) {
++		// (what comes back from beyond the screen's left or top edge is drawn now)
++		{
 +			BRegion appeared(window->VisibleContentRegion());
 +			BRegion before(oldContent);
 +			before.OffsetBy((int32)x, (int32)y);
@@ -832,7 +833,7 @@ index 7494e2f4..09476bfe 100644
  	// construct the region that is possible to be blitted
  	// to move the contents of the window
  	BRegion copyRegion(window->VisibleRegion());
-@@ -2537,6 +2775,20 @@ Desktop::ResizeWindowBy(Window* window, float x, float y)
+@@ -2537,6 +2776,20 @@ Desktop::ResizeWindowBy(Window* window, float x, float y)
  	BRegion background;
  	_RebuildClippingForAllWindows(background);
  
@@ -853,7 +854,7 @@ index 7494e2f4..09476bfe 100644
  	// we just care for the region outside the window
  	previouslyOccupiedRegion.Exclude(&window->VisibleRegion());
  
-@@ -2676,6 +2928,11 @@ Desktop::RemoveWindow(Window *window)
+@@ -2676,6 +2929,11 @@ Desktop::RemoveWindow(Window *window)
  
  	LockAllWindows();
  
@@ -865,7 +866,7 @@ index 7494e2f4..09476bfe 100644
  	// Drop our hold now: UnlockScreen() must not show a reused address.
  	fLockHiddenWindows.RemoveItem(window);
  
-@@ -2839,11 +3096,16 @@ Desktop::SetWindowLook(Window* window, window_look newLook)
+@@ -2839,11 +3097,16 @@ Desktop::SetWindowLook(Window* window, window_look newLook)
  	AutoWriteLocker _(fWindowLock);
  
  	BRegion dirty;
@@ -883,7 +884,7 @@ index 7494e2f4..09476bfe 100644
  
  	NotifyWindowLookChanged(window, newLook);
  }
-@@ -2955,17 +3217,24 @@ Desktop::SetWindowFeel(Window* window, window_feel newFeel)
+@@ -2955,17 +3218,24 @@ Desktop::SetWindowFeel(Window* window, window_feel newFeel)
  void
  Desktop::SetWindowFlags(Window *window, uint32 newFlags)
  {
@@ -910,7 +911,7 @@ index 7494e2f4..09476bfe 100644
  }
  
  
-@@ -2995,6 +3264,9 @@ Desktop::WindowAt(BPoint where)
+@@ -2995,6 +3265,9 @@ Desktop::WindowAt(BPoint where)
  		// Locked: only unlock windows are clickable.
  		if (fScreenLocked && !IsUnlockWindow(window))
  			continue;
@@ -920,7 +921,7 @@ index 7494e2f4..09476bfe 100644
  		return window->StackedWindowAt(where);
  	}
  
-@@ -4502,6 +4774,13 @@ Desktop::_ShowWindow(Window* window, bool affectsOtherWindows)
+@@ -4502,6 +4775,13 @@ Desktop::_ShowWindow(Window* window, bool affectsOtherWindows)
  
  	BRegion dirty(window->VisibleRegion());
  
@@ -934,7 +935,7 @@ index 7494e2f4..09476bfe 100644
  	if (!affectsOtherWindows) {
  		// everything that is now visible in the
  		// window needs a redraw, but other windows
-@@ -4541,10 +4820,56 @@ Desktop::_HideWindow(Window* window)
+@@ -4541,10 +4821,56 @@ Desktop::_HideWindow(Window* window)
  	_SetBackground(background);
  	_WindowChanged(window);
  
@@ -991,7 +992,7 @@ index 7494e2f4..09476bfe 100644
  /*!	Updates the workspaces of all subset windows with regard to the
  	specified window.
  	If newIndex is not -1, it will move all subset windows that belong to
-@@ -4878,8 +5203,69 @@ Desktop::_RebuildClippingForAllWindows(BRegion& stillAvailableOnScreen)
+@@ -4878,9 +5204,70 @@ Desktop::_RebuildClippingForAllWindows(BRegion& stillAvailableOnScreen)
  			}
  
  			// that windows region is not available on screen anymore
@@ -999,8 +1000,8 @@ index 7494e2f4..09476bfe 100644
 +			// (a transparent window leaves the windows below it theirs)
 +			if (!window->IsLayerWindow())
 +				stillAvailableOnScreen.Exclude(&window->VisibleRegion());
-+		}
-+	}
+ 		}
+ 	}
 +
 +	_PublishLayers();
 +}
@@ -1031,7 +1032,7 @@ index 7494e2f4..09476bfe 100644
 +			layer.visible = area;
 +			bent = area;
 +			wobbling = true;
- 		}
++		}
 +		layers.insert(layers.begin(), layer);
 +	}
 +	if (HWInterface() != NULL)
@@ -1059,10 +1060,11 @@ index 7494e2f4..09476bfe 100644
 +		effects_swap_drawn(dirty);
 +		dirty.Include(&bent);
 +		_BlendAgain(dirty);
- 	}
++	}
  }
  
-@@ -4890,7 +5276,9 @@ Desktop::_TriggerWindowRedrawing(BRegion& dirtyRegion, BRegion& exposeRegion)
+ 
+@@ -4890,7 +5277,9 @@ Desktop::_TriggerWindowRedrawing(BRegion& dirtyRegion, BRegion& exposeRegion)
  	// send redraw messages to all windows intersecting the dirty region
  	for (Window* window = CurrentWindows().LastWindow(); window != NULL;
  			window = window->PreviousWindow(fCurrentWorkspace)) {
@@ -1073,7 +1075,7 @@ index 7494e2f4..09476bfe 100644
  			&& dirtyRegion.Intersects(window->VisibleRegion().Frame()))
  			window->ProcessDirtyRegion(dirtyRegion, exposeRegion);
  	}
-@@ -4954,10 +5342,12 @@ Desktop::RebuildAndRedrawAfterWindowChange(Window* changedWindow,
+@@ -4954,10 +5343,12 @@ Desktop::RebuildAndRedrawAfterWindowChange(Window* changedWindow,
  			}
  
  			// that windows region is not available on screen anymore
@@ -1087,7 +1089,7 @@ index 7494e2f4..09476bfe 100644
  	_SetBackground(stillAvailableOnScreen);
  	_WindowChanged(changedWindow);
  
-@@ -5354,6 +5744,11 @@ Desktop::_SetCurrentWorkspaceConfiguration()
+@@ -5354,6 +5745,11 @@ Desktop::_SetCurrentWorkspaceConfiguration()
  void
  Desktop::_SetWorkspace(int32 index, bool moveFocusWindow)
  {
@@ -2741,6 +2743,41 @@ index 00000000..7a4bfaae
 +
 +
 +#endif	// LAYER_WINDOW_H
+diff --git a/src/servers/app/ServerApp.cpp b/src/servers/app/ServerApp.cpp
+index c72aa92d..3635c66a 100644
+--- a/src/servers/app/ServerApp.cpp
++++ b/src/servers/app/ServerApp.cpp
+@@ -4053,6 +4053,30 @@ ServerApp::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
+ 			break;
+ 		}
+ 
++		case 0x52537764:	// 'RSwd', RenkuOS's AS_BEGIN_WINDOW_DRAG
++		{
++			// A program with a title bar of its own (HaiWay) hands the drag
++			// over, so that the window moves like one dragged by its tab.
++			int32 token;
++			status_t status = B_ERROR;
++			if (link.Read<int32>(&token) == B_OK && fDesktop->LockAllWindows()) {
++				::Window* window = fDesktop->FindWindowByClientToken(token,
++					fClientTeam);
++				BPoint where;
++				int32 buttons;
++				fDesktop->GetLastMouseState(&where, &buttons);
++				if (window != NULL && !window->IsHidden()
++					&& (buttons & B_PRIMARY_MOUSE_BUTTON) != 0
++					&& window->BeginServerDrag(where)) {
++					status = B_OK;
++				}
++				fDesktop->UnlockAllWindows();
++			}
++			fLink.StartMessage(status);
++			fLink.Flush();
++			break;
++		}
++
+ 		default:
+ 			printf("ServerApp %s received unhandled message code %" B_PRId32
+ 				"\n", Signature(), code);
 diff --git a/src/servers/app/ServerWindow.cpp b/src/servers/app/ServerWindow.cpp
 index 8421c54d..bb05cffe 100644
 --- a/src/servers/app/ServerWindow.cpp
@@ -2767,7 +2804,7 @@ index 8421c54d..bb05cffe 100644
  
  			if (status == B_OK && !fWindow->IsOffscreenWindow())
 diff --git a/src/servers/app/Window.cpp b/src/servers/app/Window.cpp
-index 7565918b..a49fb82d 100644
+index 7565918b..80d8d720 100644
 --- a/src/servers/app/Window.cpp
 +++ b/src/servers/app/Window.cpp
 @@ -15,6 +15,7 @@
@@ -2795,7 +2832,7 @@ index 7565918b..a49fb82d 100644
  		return false;
  
  	if (!fContentRegionValid)
-@@ -460,7 +462,9 @@ Window::VisibleContentRegion()
+@@ -460,7 +462,14 @@ Window::VisibleContentRegion()
  	// regions expected to be locked
  	if (!fVisibleContentRegionValid) {
  		GetContentRegion(&fVisibleContentRegion);
@@ -2803,10 +2840,29 @@ index 7565918b..a49fb82d 100644
 +		// a layer window has its own pixels: it can draw where it is covered
 +		if (!IsLayerWindow())
 +			fVisibleContentRegion.IntersectWith(&fVisibleRegion);
++		else {
++			// but not left of or above the screen: the drawing code does not take negative positions
++			BRegion positive(BRect(0, 0, 1000000, 1000000));
++			fVisibleContentRegion.IntersectWith(&positive);
++		}
  	}
  	return fVisibleContentRegion;
  }
-@@ -1518,6 +1522,7 @@ void
+@@ -1118,6 +1127,13 @@ Window::EnableUpdateRequests()
+ 	\param _clickTarget Set by the method to a value identifying the clicked
+ 		element. If not explicitly set, an invalid click target is assumed.
+ */
++bool
++Window::BeginServerDrag(BPoint where)
++{
++	return fWindowBehaviour.IsSet() && fWindowBehaviour->BeginDrag(where);
++}
++
++
+ void
+ Window::MouseDown(BMessage* message, BPoint where,
+ 	const ClickTarget& lastClickTarget, int32& clickCount,
+@@ -1518,6 +1534,7 @@ void
  Window::SetLook(window_look look, BRegion* updateRegion)
  {
  	fLook = look;
@@ -2814,7 +2870,7 @@ index 7565918b..a49fb82d 100644
  
  	fContentRegionValid = false;
  		// maybe a resize handle was added...
-@@ -1587,6 +1592,7 @@ Window::SetFlags(uint32 flags, BRegion* updateRegion)
+@@ -1587,6 +1604,7 @@ Window::SetFlags(uint32 flags, BRegion* updateRegion)
  	fFlags = flags & ValidWindowFlags(fFeel);
  	if (!IsNormal())
  		fFlags |= B_SAME_POSITION_IN_ALL_WORKSPACES;
@@ -2822,7 +2878,7 @@ index 7565918b..a49fb82d 100644
  
  	if ((fFlags & B_SAME_POSITION_IN_ALL_WORKSPACES) != 0)
  		_PropagatePosition();
-@@ -2010,6 +2016,8 @@ Window::_TriggerContentRedraw(BRegion& dirty, const BRegion& expose)
+@@ -2010,6 +2028,8 @@ Window::_TriggerContentRedraw(BRegion& dirty, const BRegion& expose)
  			// the server background waits for the client's redraw
  			fExposeHold.Include(&expose);
  			_SetExposeHold();
@@ -2831,7 +2887,7 @@ index 7565918b..a49fb82d 100644
  			fTopView->Draw(fDrawingEngine.Get(), &expose, &fContentRegion, true);
  			fDrawingEngine->SetCopyToFrontEnabled(copyToFrontEnabled);
  			fDrawingEngine->UnlockParallelAccess();
-@@ -2026,7 +2034,8 @@ void
+@@ -2026,7 +2046,8 @@ void
  Window::DrawExposedBorder(BRegion& dirty)
  {
  	::Decorator* decorator = Decorator();
@@ -2841,7 +2897,7 @@ index 7565918b..a49fb82d 100644
  		return;
  
  	BRegion border;
-@@ -2060,7 +2069,8 @@ Window::_DrawBorder()
+@@ -2060,7 +2081,8 @@ Window::_DrawBorder()
  	// in respond to a REDRAW message having been received, the
  	// clipping lock is held for reading
  	::Decorator* decorator = Decorator();
@@ -2851,7 +2907,7 @@ index 7565918b..a49fb82d 100644
  		return;
  
  	// construct the region of the border that needs redrawing
-@@ -2224,6 +2234,11 @@ Window::BeginUpdate(BPrivate::PortLink& link)
+@@ -2224,6 +2246,11 @@ Window::BeginUpdate(BPrivate::PortLink& link)
  	fDrawingEngine->SetCopyToFrontEnabled(false);
  
  	if (fDrawingEngine->LockParallelAccess()) {
@@ -2863,7 +2919,7 @@ index 7565918b..a49fb82d 100644
  		fTopView->Draw(GetDrawingEngine(), dirty, &fContentRegion, true);
  
  		fDrawingEngine->UnlockParallelAccess();
-@@ -2268,6 +2283,13 @@ Window::EndUpdate()
+@@ -2268,6 +2295,13 @@ Window::EndUpdate()
  		if (dirty)
  			dirty->IntersectWith(&VisibleContentRegion());
  
@@ -2877,8 +2933,26 @@ index 7565918b..a49fb82d 100644
  		// Publishing copies the render buffer; SetMode rebuilds it under
  		// the exclusive lock, so hold the parallel lock across it.
  		if (fDrawingEngine->LockParallelAccess()) {
+@@ -2433,7 +2467,7 @@ Window::DetachFromWindowStack(bool ownStackNeeded)
+ 	Window* remainingTop = fCurrentStack->TopLayerWindow();
+ 	if (remainingTop != NULL) {
+ 		if (decorator != NULL)
+-			decorator->SetDrawingEngine(remainingTop->GetDrawingEngine());
++			decorator->SetDrawingEngine(remainingTop->DecoratorEngine());
+ 		// propagate focus to the decorator
+ 		remainingTop->SetFocus(remainingTop->IsFocus());
+ 		remainingTop->SetLook(remainingTop->Look(), NULL);
+@@ -2545,7 +2579,7 @@ Window::MoveToTopStackLayer()
+ 	::Decorator* decorator = Decorator();
+ 	if (decorator == NULL)
+ 		return false;
+-	decorator->SetDrawingEngine(GetDrawingEngine());
++	decorator->SetDrawingEngine(DecoratorEngine());
+ 	SetLook(Look(), NULL);
+ 	decorator->SetTopTab(PositionInStack());
+ 	return fCurrentStack->MoveToTopLayer(this);
 diff --git a/src/servers/app/Window.h b/src/servers/app/Window.h
-index 0ec811a6..d1810d74 100644
+index 0ec811a6..f982a19e 100644
 --- a/src/servers/app/Window.h
 +++ b/src/servers/app/Window.h
 @@ -16,6 +16,8 @@
@@ -2899,12 +2973,16 @@ index 0ec811a6..d1810d74 100644
  class WorkspacesView;
  
  // TODO: move this into a proper place
-@@ -144,6 +148,17 @@ public:
+@@ -144,6 +148,21 @@ public:
  			View*				ViewAt(const BPoint& where);
  
  	virtual	bool				IsOffscreenWindow() const { return false; }
 +			// a transparent window has pixels of its own (see LayerWindow.h)
 +			bool				IsLayerWindow() const { return fLayer != NULL; }
++			// the engine its tab and border draw with: the screen's, also while the window has a layer
++			// of its own (that layer's engine is deleted when a drag ends)
++			DrawingEngine*		DecoratorEngine() const
++									{ return fScreenEngine.IsSet() ? fScreenEngine.Get() : fDrawingEngine.Get(); }
 +			bool				WantsLayer(uint32 originalFlags,
 +									window_look look) const;
 +			uint32				OriginalFlags() const { return fOriginalFlags; }
@@ -2917,7 +2995,15 @@ index 0ec811a6..d1810d74 100644
  
  			void				GetEffectiveDrawingRegion(View* view,
  									BRegion& region);
-@@ -433,6 +448,17 @@ protected:
+@@ -227,6 +246,7 @@ public:
+ 			void				CopyContents(BRegion* region,
+ 									int32 xOffset, int32 yOffset);
+ 
++			bool				BeginServerDrag(BPoint where);
+ 			void				MouseDown(BMessage* message, BPoint where,
+ 									const ClickTarget& lastClickTarget,
+ 									int32& clickCount,
+@@ -433,6 +453,17 @@ protected:
  								fWindowBehaviour;
  			ObjectDeleter<View>	fTopView;
  			::ServerWindow*		fWindow;
@@ -2935,8 +3021,30 @@ index 0ec811a6..d1810d74 100644
  			ObjectDeleter<DrawingEngine>
  								fDrawingEngine;
  			::Desktop*			fDesktop;
+diff --git a/src/servers/app/decorator/DecorManager.cpp b/src/servers/app/decorator/DecorManager.cpp
+index e2bd8f6c..0f7f4992 100644
+--- a/src/servers/app/decorator/DecorManager.cpp
++++ b/src/servers/app/decorator/DecorManager.cpp
+@@ -142,7 +142,7 @@ DecorManager::AllocateDecorator(Window* window)
+ 	if (window == fPreviewWindow) {
+ 		if (fPreviewDecor != NULL) {
+ 			return fPreviewDecor->AllocateDecorator(window->Desktop(),
+-				window->GetDrawingEngine(), window->Frame(), window->Title(),
++				window->DecoratorEngine(), window->Frame(), window->Title(),
+ 				window->Look(), window->Flags());
+ 		} else {
+ 			fPreviewWindow = NULL;
+@@ -150,7 +150,7 @@ DecorManager::AllocateDecorator(Window* window)
+ 	}
+ 
+ 	return fCurrentDecor->AllocateDecorator(window->Desktop(),
+-		window->GetDrawingEngine(), window->Frame(), window->Title(),
++		window->DecoratorEngine(), window->Frame(), window->Title(),
+ 		window->Look(), window->Flags());
+ }
+ 
 diff --git a/src/servers/app/decorator/DefaultWindowBehaviour.cpp b/src/servers/app/decorator/DefaultWindowBehaviour.cpp
-index b26ffee9..6c9c2fb1 100644
+index b26ffee9..bc8ce9ae 100644
 --- a/src/servers/app/decorator/DefaultWindowBehaviour.cpp
 +++ b/src/servers/app/decorator/DefaultWindowBehaviour.cpp
 @@ -215,10 +215,18 @@ struct DefaultWindowBehaviour::DragState : MouseTrackingState {
@@ -2981,6 +3089,36 @@ index b26ffee9..6c9c2fb1 100644
  };
  
  
+@@ -957,6 +973,17 @@ DefaultWindowBehaviour::MouseDown(BMessage* message, BPoint where,
+ }
+ 
+ 
++bool
++DefaultWindowBehaviour::BeginDrag(BPoint where)
++{
++	if (fState.IsSet() || (fWindow->Flags() & B_NOT_MOVABLE) != 0)
++		return false;
++
++	_NextState(new (std::nothrow) DragState(*this, where, false, false));
++	return fState.IsSet();
++}
++
++
+ void
+ DefaultWindowBehaviour::MouseUp(BMessage* message, BPoint where)
+ {
+diff --git a/src/servers/app/decorator/DefaultWindowBehaviour.h b/src/servers/app/decorator/DefaultWindowBehaviour.h
+index 78de4052..5db7c007 100644
+--- a/src/servers/app/decorator/DefaultWindowBehaviour.h
++++ b/src/servers/app/decorator/DefaultWindowBehaviour.h
+@@ -36,6 +36,7 @@ public:
+ 	virtual	bool				MouseDown(BMessage* message, BPoint where,
+ 									int32 lastHitRegion, int32& clickCount,
+ 									int32& _hitRegion);
++	virtual	bool				BeginDrag(BPoint where);
+ 	virtual	void				MouseUp(BMessage* message, BPoint where);
+ 	virtual	void				MouseMoved(BMessage *message, BPoint where,
+ 									bool isFake);
 diff --git a/src/servers/app/decorator/TabDecorator.cpp b/src/servers/app/decorator/TabDecorator.cpp
 index 1f986fbc..8f9444ff 100644
 --- a/src/servers/app/decorator/TabDecorator.cpp
@@ -3015,6 +3153,20 @@ index 1f986fbc..8f9444ff 100644
  	STRACE(("TabDecorator: Draw()"));
  
  	fDrawingEngine->SetDrawState(&fDrawState);
+diff --git a/src/servers/app/decorator/WindowBehaviour.h b/src/servers/app/decorator/WindowBehaviour.h
+index 00770d5d..6c2b356f 100644
+--- a/src/servers/app/decorator/WindowBehaviour.h
++++ b/src/servers/app/decorator/WindowBehaviour.h
+@@ -27,6 +27,9 @@ public:
+ 	virtual	bool				MouseDown(BMessage* message, BPoint where,
+ 									int32 lastHitRegion, int32& clickCount,
+ 									int32& _hitRegion) = 0;
++			// A drag that the program asks for (it has a title bar of its own),
++			// as if the window had been grabbed by its tab.
++	virtual	bool				BeginDrag(BPoint where) { return false; }
+ 	virtual	void				MouseUp(BMessage* message, BPoint where) = 0;
+ 	virtual	void				MouseMoved(BMessage *message, BPoint where,
+ 									bool isFake) = 0;
 diff --git a/src/servers/app/drawing/DrawingEngine.cpp b/src/servers/app/drawing/DrawingEngine.cpp
 index 8b1be24f..a3ccdc2f 100644
 --- a/src/servers/app/drawing/DrawingEngine.cpp
@@ -3212,7 +3364,7 @@ index 00000000..29ddbdee
 +
 +#endif	// LAYER_MESH_H
 diff --git a/src/servers/app/drawing/interface/linux/drm/DrmHWInterface.cpp b/src/servers/app/drawing/interface/linux/drm/DrmHWInterface.cpp
-index 3c68563a..28f0a56f 100644
+index 3c68563a..b1099e7d 100644
 --- a/src/servers/app/drawing/interface/linux/drm/DrmHWInterface.cpp
 +++ b/src/servers/app/drawing/interface/linux/drm/DrmHWInterface.cpp
 @@ -5,12 +5,14 @@
@@ -3230,7 +3382,15 @@ index 3c68563a..28f0a56f 100644
  #include "DrmBuffer.h"
  #include "DrmAutoFree.h"
  #include "DrmCompat.h"
-@@ -1468,6 +1470,9 @@ DrmHWInterface::_PresentOutputs()
+@@ -25,6 +27,7 @@
+ 
+ #include <algorithm>
+ #include <atomic>
++#include <functional>
+ #include <string.h>
+ #include <new>
+ #include <errno.h>
+@@ -1468,6 +1471,9 @@ DrmHWInterface::_PresentOutputs()
  			_BlitRect(&output->pubSource, output->target, present.RectAt(j),
  				output->orientation, output->reflection);
  		}
@@ -3240,7 +3400,7 @@ index 3c68563a..28f0a56f 100644
  
  		{
  			BAutolock overlays(fFloatingOverlaysLock);
-@@ -3218,6 +3223,9 @@ DrmHWInterface::_ComposeFrame(const BRegion& region)
+@@ -3218,6 +3224,9 @@ DrmHWInterface::_ComposeFrame(const BRegion& region)
  	for (int32 i = 0; i < count; i++)
  		_BlitRect(&fPubSource, target, region.RectAt(i));
  
@@ -3250,7 +3410,7 @@ index 3c68563a..28f0a56f 100644
  	if (fHardwareCursorEnabled)
  		return;
  
-@@ -5929,6 +5937,227 @@ DrmHWInterface::_SoftCursorFrame() const
+@@ -5929,6 +5938,343 @@ DrmHWInterface::_SoftCursorFrame() const
  }
  
  
@@ -3271,6 +3431,108 @@ index 3c68563a..28f0a56f 100644
 +}
 +
 +
++// Blending a large window is more than one processor core does in the time of
++// a frame, so the rows of a frame are handed out in strips to a few threads
++// (the caller is one of them).
++namespace {
++
++static const int32 kMaxBlendThreads = 8;
++static const int32 kStripRows = 48;
++static const int64 kSmallBlend = 96 * 1024;	// pixels: not worth waking anyone
++
++struct StripPool {
++	pthread_mutex_t	job = PTHREAD_MUTEX_INITIALIZER;	// one frame at a time
++	pthread_mutex_t	lock = PTHREAD_MUTEX_INITIALIZER;
++	pthread_cond_t	wake = PTHREAD_COND_INITIALIZER;
++	pthread_cond_t	done = PTHREAD_COND_INITIALIZER;
++	const std::function<void(int32, int32)>* work = NULL;
++	int32			top = 0;
++	int32			bottom = 0;
++	std::atomic<int32> next{0};
++	uint32			generation = 0;
++	int32			busy = 0;
++	int32			workers = -1;
++
++	void Strips()
++	{
++		for (;;) {
++			const int32 from = top + next.fetch_add(1) * kStripRows;
++			if (from > bottom)
++				return;
++			(*work)(from, std::min(from + kStripRows - 1, bottom));
++		}
++	}
++
++	static status_t Worker(void* data)
++	{
++		StripPool& pool = *(StripPool*)data;
++		uint32 seen = 0;
++		pthread_mutex_lock(&pool.lock);
++		for (;;) {
++			while (pool.generation == seen)
++				pthread_cond_wait(&pool.wake, &pool.lock);
++			seen = pool.generation;
++			pthread_mutex_unlock(&pool.lock);
++			pool.Strips();
++			pthread_mutex_lock(&pool.lock);
++			if (--pool.busy == 0)
++				pthread_cond_signal(&pool.done);
++		}
++		return B_OK;
++	}
++
++	// (with "job" held)
++	void Start()
++	{
++		const long cpus = sysconf(_SC_NPROCESSORS_ONLN);
++		const int32 wanted = std::max(0L, std::min(cpus, (long)kMaxBlendThreads) - 1);
++		workers = 0;
++		for (int32 i = 0; i < wanted; i++) {
++			const thread_id thread = spawn_thread(Worker, "layer blender",
++				B_DISPLAY_PRIORITY, this);
++			if (thread < 0 || resume_thread(thread) != B_OK)
++				break;
++			workers++;
++		}
++	}
++
++	void Run(int32 from, int32 to, int64 pixels,
++		const std::function<void(int32, int32)>& rows)
++	{
++		// (another frame being blended right now: this one does its own)
++		if (pixels < kSmallBlend || pthread_mutex_trylock(&job) != 0) {
++			rows(from, to);
++			return;
++		}
++		if (workers < 0)
++			Start();
++
++		pthread_mutex_lock(&lock);
++		work = &rows;
++		top = from;
++		bottom = to;
++		next = 0;
++		busy = workers;
++		generation++;
++		pthread_cond_broadcast(&wake);
++		pthread_mutex_unlock(&lock);
++
++		Strips();
++
++		pthread_mutex_lock(&lock);
++		while (busy > 0)
++			pthread_cond_wait(&done, &lock);
++		work = NULL;
++		pthread_mutex_unlock(&lock);
++		pthread_mutex_unlock(&job);
++	}
++};
++
++static StripPool sStripPool;
++
++}	// namespace
++
++
 +// a bent layer, inside one rectangle of the screen, over dst (whose first pixel is the screen's (dstLeft, dstTop))
 +static void
 +blend_mesh(const CompositeLayer& layer, const clipping_rect& r, uint8* dst, ptrdiff_t dstStride, int32 dstLeft,
@@ -3283,6 +3545,10 @@ index 3c68563a..28f0a56f 100644
 +	mesh.ForEachPixel(r.left, r.top, r.right, r.bottom, [&](int x, int y, int u, int v) {
 +		const uint8* s = source + (ptrdiff_t)v * layer.stride + (ptrdiff_t)u * 4;
 +		uint8* d = dst + (ptrdiff_t)(y - dstTop) * dstStride + (ptrdiff_t)(x - dstLeft) * 4;
++		if (a == 255) {
++			d[0] = s[0]; d[1] = s[1]; d[2] = s[2]; d[3] = 255;
++			return;
++		}
 +		for (int c = 0; c < 3; c++) {
 +			const uint32 t = s[c] * a + d[c] * na + 128;
 +			d[c] = (uint8)((t + (t >> 8)) >> 8);
@@ -3394,91 +3660,101 @@ index 3c68563a..28f0a56f 100644
 +		return;
 +
 +	const clipping_rect ub = all.FrameInt();
-+	if (composite_stats_enabled()) {
-+		uint64 px = 0;
-+		for (int32 i = 0; i < all.CountRects(); i++) {
-+			const clipping_rect r = all.RectAtInt(i);
-+			px += (uint64)(r.right - r.left + 1) * (uint64)(r.bottom - r.top + 1);
-+		}
-+		composite_stats_add(kStatPixels, px);
++	int64 pixels = 0;
++	for (int32 i = 0; i < all.CountRects(); i++) {
++		const clipping_rect r = all.RectAtInt(i);
++		pixels += (int64)(r.right - r.left + 1) * (r.bottom - r.top + 1);
 +	}
++	composite_stats_add(kStatPixels, pixels);
 +	const size_t w = (size_t)(ub.right - ub.left + 1);
 +	const size_t h = (size_t)(ub.bottom - ub.top + 1);
-+	static thread_local std::vector<uint8> stage;
-+	if (stage.size() < w * h * 4)
-+		stage.resize(w * h * 4);
++	static thread_local std::vector<uint8> stageStore;
++	if (stageStore.size() < w * h * 4)
++		stageStore.resize(w * h * 4);
++	// (the other threads must use this thread's buffer, not their own)
++	uint8* const stage = stageStore.data();
 +	const size_t stageBPR = w * 4;
 +
 +	const uint8* srcBase = (const uint8*)srcBg->Bits();
 +	const uint32 srcBPR = srcBg->BytesPerRow();
-+
-+	// 1. the desktop under the layers, system memory to system memory
++	uint8* dstBase = (uint8*)dst->Bits();
++	const uint32 dstBPR = dst->BytesPerRow();
 +	const int32 allCount = all.CountRects();
-+	for (int32 i = 0; i < allCount; i++) {
-+		const clipping_rect r = all.RectAtInt(i);
-+		for (int32 y = r.top; y <= r.bottom; y++) {
-+			memcpy(&stage[(y - ub.top) * stageBPR + (r.left - ub.left) * 4],
-+				srcBase + (ptrdiff_t)(y - originY) * srcBPR
-+					+ (ptrdiff_t)(r.left - originX) * 4,
-+				(size_t)(r.right - r.left + 1) * 4);
-+		}
-+	}
 +
-+	// 2. the layers, bottom to top, over it
-+	for (size_t l = 0; l < count; l++) {
-+		const CompositeLayer& layer = (*layers)[l];
-+		const int32 n = parts[l].CountRects();
-+		for (int32 i = 0; i < n; i++) {
-+			const clipping_rect r = parts[l].RectAtInt(i);
-+			if (layer.mesh) {
-+				blend_mesh(layer, r, &stage[0], stageBPR, ub.left, ub.top);
-+				continue;
++	// all three steps for the screen rows y0 to y1
++	const std::function<void(int32, int32)> blendRows = [&](int32 y0, int32 y1) {
++
++		// 1. the desktop under the layers, system memory to system memory
++		for (int32 i = 0; i < allCount; i++) {
++			const clipping_rect r = all.RectAtInt(i);
++			for (int32 y = std::max(r.top, y0); y <= std::min(r.bottom, y1); y++) {
++				memcpy(&stage[(y - ub.top) * stageBPR + (r.left - ub.left) * 4],
++					srcBase + (ptrdiff_t)(y - originY) * srcBPR
++						+ (ptrdiff_t)(r.left - originX) * 4,
++					(size_t)(r.right - r.left + 1) * 4);
 +			}
-+			for (int32 y = r.top; y <= r.bottom; y++) {
-+				const uint8* s = layer.origin + (ptrdiff_t)y * layer.stride
-+					+ (ptrdiff_t)r.left * 4;
-+				uint8* d = &stage[(y - ub.top) * stageBPR
-+					+ (r.left - ub.left) * 4];
-+				for (int32 x = r.left; x <= r.right; x++, s += 4, d += 4) {
-+					const uint32 a = layer.opacity != 0 ? layer.opacity : s[3];
-+					if (a == 0)
-+						continue;
-+					if (a == 255) {
-+						d[0] = s[0]; d[1] = s[1]; d[2] = s[2]; d[3] = 255;
-+						continue;
++		}
++
++		// 2. the layers, bottom to top, over it
++		for (size_t l = 0; l < count; l++) {
++			const CompositeLayer& layer = (*layers)[l];
++			const int32 n = parts[l].CountRects();
++			for (int32 i = 0; i < n; i++) {
++				const clipping_rect r = parts[l].RectAtInt(i);
++				if (layer.mesh) {
++					clipping_rect strip = r;
++					strip.top = std::max(r.top, y0);
++					strip.bottom = std::min(r.bottom, y1);
++					if (strip.top <= strip.bottom)
++						blend_mesh(layer, strip, stage, stageBPR, ub.left, ub.top);
++					continue;
++				}
++				for (int32 y = std::max(r.top, y0); y <= std::min(r.bottom, y1); y++) {
++					const uint8* s = layer.origin + (ptrdiff_t)y * layer.stride
++						+ (ptrdiff_t)r.left * 4;
++					uint8* d = &stage[(y - ub.top) * stageBPR
++						+ (r.left - ub.left) * 4];
++					for (int32 x = r.left; x <= r.right; x++, s += 4, d += 4) {
++						const uint32 a = layer.opacity != 0 ? layer.opacity : s[3];
++						if (a == 0)
++							continue;
++						if (a == 255) {
++							d[0] = s[0]; d[1] = s[1]; d[2] = s[2]; d[3] = 255;
++							continue;
++						}
++						const uint32 na = 255 - a;
++						uint32 t = s[0] * a + d[0] * na + 128;
++						d[0] = (uint8)((t + (t >> 8)) >> 8);
++						t = s[1] * a + d[1] * na + 128;
++						d[1] = (uint8)((t + (t >> 8)) >> 8);
++						t = s[2] * a + d[2] * na + 128;
++						d[2] = (uint8)((t + (t >> 8)) >> 8);
++						d[3] = 255;
 +					}
-+					const uint32 na = 255 - a;
-+					uint32 t = s[0] * a + d[0] * na + 128;
-+					d[0] = (uint8)((t + (t >> 8)) >> 8);
-+					t = s[1] * a + d[1] * na + 128;
-+					d[1] = (uint8)((t + (t >> 8)) >> 8);
-+					t = s[2] * a + d[2] * na + 128;
-+					d[2] = (uint8)((t + (t >> 8)) >> 8);
-+					d[3] = 255;
 +				}
 +			}
 +		}
-+	}
 +
-+	// 3. to the scanout buffer: written only, row by row
-+	uint8* dstBase = (uint8*)dst->Bits();
-+	const uint32 dstBPR = dst->BytesPerRow();
-+	for (int32 i = 0; i < allCount; i++) {
-+		const clipping_rect r = all.RectAtInt(i);
-+		for (int32 y = r.top; y <= r.bottom; y++) {
-+			memcpy(dstBase + (ptrdiff_t)(y - originY) * dstBPR
-+					+ (ptrdiff_t)(r.left - originX) * 4,
-+				&stage[(y - ub.top) * stageBPR + (r.left - ub.left) * 4],
-+				(size_t)(r.right - r.left + 1) * 4);
++		// 3. to the scanout buffer: written only, row by row
++		for (int32 i = 0; i < allCount; i++) {
++			const clipping_rect r = all.RectAtInt(i);
++			for (int32 y = std::max(r.top, y0); y <= std::min(r.bottom, y1); y++) {
++				memcpy(dstBase + (ptrdiff_t)(y - originY) * dstBPR
++						+ (ptrdiff_t)(r.left - originX) * 4,
++					&stage[(y - ub.top) * stageBPR + (r.left - ub.left) * 4],
++					(size_t)(r.right - r.left + 1) * 4);
++			}
 +		}
-+	}
++	};
++
++	sStripPool.Run(ub.top, ub.bottom, pixels, blendRows);
 +}
 +
 +
  void
  DrmHWInterface::_BlendCursor(RenderingBuffer* srcBg, RenderingBuffer* dst,
  	IntRect area, const BPoint& origin, int32 orientation,
-@@ -5939,6 +6168,7 @@ DrmHWInterface::_BlendCursor(RenderingBuffer* srcBg, RenderingBuffer* dst,
+@@ -5939,6 +6285,7 @@ DrmHWInterface::_BlendCursor(RenderingBuffer* srcBg, RenderingBuffer* dst,
  			|| fCursorAndDragBitmap->Bits() == NULL || !fCursorVisible)
  		return;
  
@@ -3486,7 +3762,7 @@ index 3c68563a..28f0a56f 100644
  	IntRect cf = _SoftCursorFrame();
  	if (!cf.IsValid())
  		return;
-@@ -5969,6 +6199,16 @@ DrmHWInterface::_BlendCursor(RenderingBuffer* srcBg, RenderingBuffer* dst,
+@@ -5969,6 +6316,16 @@ DrmHWInterface::_BlendCursor(RenderingBuffer* srcBg, RenderingBuffer* dst,
  	crs += (top - (int32)floorf(cf.top))   * crsBPR
  		 + (left - (int32)floorf(cf.left)) * 4;
  
@@ -3503,7 +3779,7 @@ index 3c68563a..28f0a56f 100644
  	// Single-buffered presents run on several threads at once.
  	pthread_mutex_lock(&fCursorBlendMutex);
  
-@@ -5979,10 +6219,32 @@ DrmHWInterface::_BlendCursor(RenderingBuffer* srcBg, RenderingBuffer* dst,
+@@ -5979,10 +6336,32 @@ DrmHWInterface::_BlendCursor(RenderingBuffer* srcBg, RenderingBuffer* dst,
  			uint8* d = dpx;
  			uint8* c = crs;
  			for (int32 x = left; x <= right; x++) {
@@ -3539,7 +3815,7 @@ index 3c68563a..28f0a56f 100644
  				s += 4; d += 4; c += 4;
  			}
  			bg  += bgBPR;
-@@ -6023,6 +6285,9 @@ DrmHWInterface::CopyBackToFront(const BRect& frame)
+@@ -6023,6 +6402,9 @@ DrmHWInterface::CopyBackToFront(const BRect& frame)
  	if (fFrontBuffer == NULL)
  		return B_ERROR;
  
@@ -3549,7 +3825,7 @@ index 3c68563a..28f0a56f 100644
  	// The event thread composes and presents the frame.
  	if (fPageFlipEnabled) {
  		_Publish(frame);
-@@ -6046,6 +6311,11 @@ DrmHWInterface::CopyBackToFront(const BRect& frame)
+@@ -6046,6 +6428,11 @@ DrmHWInterface::CopyBackToFront(const BRect& frame)
  	}
  
  	_BlitRect(&fSource, fWriteTarget, local);
@@ -3561,7 +3837,7 @@ index 3c68563a..28f0a56f 100644
  
  	if (!fHardwareCursorEnabled) {
  		BAutolock overlays(fFloatingOverlaysLock);
-@@ -6068,8 +6338,10 @@ DrmHWInterface::CopyBackToFront(const BRegion& region)
+@@ -6068,8 +6455,10 @@ DrmHWInterface::CopyBackToFront(const BRegion& region)
  		return B_OK;
  
  	if (fPageFlipEnabled) {

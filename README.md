@@ -45,6 +45,11 @@ If the desktop does not start
 
 Limits
   From 0.1.0-13 it needs V\OS with vos-abi-2 (Stateless r61 or newer); 0.1.0-13 itself was tested in a QEMU VM only.
+  0.1.0-14 fixes two app_server crashes while dragging windows with an effect on; tested in a QEMU VM only.
+  0.1.0-15: a program may have its window dragged by its own title bar as if by the tab, with the effects (HaiWay
+  needs its matching update for this); tested in a QEMU VM only.
+  0.1.0-16: the windows are blended by up to 8 processor cores, for lighter dragging of large windows with effects;
+  tested in a QEMU VM and on NVIDIA hardware.
   Prototype. Tested in a QEMU VM and on real hardware (NVIDIA, two monitors). Not tested: rotated panels. For Debian trixie only: the forky (`testing`) images have other libraries, and the package refuses to install there. After an
   image/system upgrade the installed
   app_server may no longer match the system's libbe: install the vos-compositor built for that version (or remove it).

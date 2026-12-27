@@ -10,6 +10,8 @@ What it is
   compositor blends it over the desktop; clear pixels let mouse clicks through. hDesktop uses this for a real
   transparent dock, app drawer, tooltips; SnakeTracker 1.0.102-35 or newer uses it for its menus and the Deskbar's
   rounded corners. A window may also take the flag after it was made. Screenshots include these windows.
+  From 0.1.0-17 a window with a tab and border may take the flag too: its content is see-through, the tab and border
+  stay solid. Terminology 1.14.0-3 (with efl-vitruvian 1.28.99-4) uses this. Such a window gets no drag effects.
 
 Effects
   Appearance has an Effects tab with three effects, all off until you tick them. The triangle beside each one folds
@@ -50,6 +52,8 @@ Limits
   needs its matching update for this); tested in a QEMU VM only.
   0.1.0-16: the windows are blended by up to 8 processor cores, for lighter dragging of large windows with effects;
   tested in a QEMU VM and on NVIDIA hardware.
+  0.1.0-17: see-through content in windows with a tab; a window partly off screen is no longer cut off while it is
+  dragged see-through; tested in a QEMU VM and on the author's system.
   Prototype. Tested in a QEMU VM and on real hardware (NVIDIA, two monitors). Not tested: rotated panels. For Debian trixie only: the forky (`testing`) images have other libraries, and the package refuses to install there. After an
   image/system upgrade the installed
   app_server may no longer match the system's libbe: install the vos-compositor built for that version (or remove it).

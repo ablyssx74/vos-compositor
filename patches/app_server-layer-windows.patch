@@ -535,7 +535,7 @@ index 7f75df4e..615e4d2a 100644
  		PictureBoundingBoxPlayer.cpp
  		ProfileMessageSupport.cpp
 diff --git a/src/servers/app/Desktop.cpp b/src/servers/app/Desktop.cpp
-index 7494e2f4..7a63ea81 100644
+index 7494e2f4..24ca363b 100644
 --- a/src/servers/app/Desktop.cpp
 +++ b/src/servers/app/Desktop.cpp
 @@ -33,6 +33,7 @@
@@ -577,29 +577,54 @@ index 7494e2f4..7a63ea81 100644
  	if (window->IsMinimized()) {
  		// Unlike WindowAction(), this is called from the application itself,
  		// so we will just unminimize the window here.
-@@ -2303,6 +2321,8 @@ Desktop::HideWindow(Window* window, bool fromMinimize)
+@@ -2263,6 +2281,8 @@ Desktop::ShowWindow(Window* window)
+ 
+ 	AutoWriteLocker locker(fWindowLock);
+ 
++	// (an ordinary window again)
++	_StopWatching(window);
+ 	window->SetHidden(false);
+ 	fFocusList.AddWindow(window);
+ 
+@@ -2303,6 +2323,11 @@ Desktop::HideWindow(Window* window, bool fromMinimize)
  	if (!LockAllWindows())
  		return;
  
 +	_ShowAsItIs(window);
++	// (a minimized window keeps its picture, for the dock's card)
++	if (!fromMinimize)
++		_StopWatching(window);
 +
  	window->SetHidden(true);
  	fFocusList.RemoveWindow(window);
  
-@@ -2363,6 +2383,12 @@ Desktop::MinimizeWindow(Window* window, bool minimize)
+@@ -2329,6 +2354,8 @@ Desktop::HideWindow(Window* window, bool fromMinimize)
+ 		_UpdateFronts();
+ 	} else
+ 		_WindowChanged(window);
++	if (window->IsWatched())
++		window->ForgetVisibleRegion();
+ 
+ 	if (FocusWindow() == window)
+ 		SetFocusWindow();
+@@ -2363,6 +2390,16 @@ Desktop::MinimizeWindow(Window* window, bool minimize)
  		return;
  
  	if (minimize && !window->IsHidden()) {
 +		_EndLamp(true);
 +		_ShowAsItIs(window);
 +		// (the picture is up before the window goes, so that nothing shows through between)
++		_StopWatching(window);
 +		if (effects_lamp_capture(this, window, fScreenRegion)
 +			&& effects_lamp_start(this, window, _LampTarget(window), false))
 +			_PublishLayers();
++		// what it shows now, to go on from while it is minimized
++		if (!window->IsLayerWindow())
++			_StartWatching(window, false);
  		HideWindow(window, true);
  		window->SetMinimized(minimize);
  		NotifyWindowMinimized(window, minimize);
-@@ -2376,6 +2402,200 @@ Desktop::MinimizeWindow(Window* window, bool minimize)
+@@ -2376,6 +2413,202 @@ Desktop::MinimizeWindow(Window* window, bool minimize)
  }
  
  
@@ -615,6 +640,8 @@ index 7494e2f4..7a63ea81 100644
 +	WindowStack* stack = window->GetWindowStack();
 +	if ((stack != NULL && stack->CountWindows() > 1) || !window->IsVisible())
 +		return;
++
++	_StopWatching(window);
 +
 +	// one still settling is grabbed again, or comes to rest at once
 +	if (effects_grab_again(window, where))
@@ -800,7 +827,7 @@ index 7494e2f4..7a63ea81 100644
  void
  Desktop::MoveWindowBy(Window* window, float x, float y, int32 workspace)
  {
-@@ -2418,6 +2638,9 @@ Desktop::MoveWindowBy(Window* window, float x, float y, int32 workspace)
+@@ -2418,6 +2651,9 @@ Desktop::MoveWindowBy(Window* window, float x, float y, int32 workspace)
  
  	// the dirty region starts with the visible area of the window being moved
  	BRegion newDirtyRegion(window->VisibleRegion());
@@ -810,7 +837,7 @@ index 7494e2f4..7a63ea81 100644
  
  	// stop direct frame buffer access
  	bool direct = false;
-@@ -2431,6 +2654,50 @@ Desktop::MoveWindowBy(Window* window, float x, float y, int32 workspace)
+@@ -2431,6 +2667,50 @@ Desktop::MoveWindowBy(Window* window, float x, float y, int32 workspace)
  	BRegion background;
  	_RebuildClippingForAllWindows(background);
  
@@ -861,7 +888,7 @@ index 7494e2f4..7a63ea81 100644
  	// construct the region that is possible to be blitted
  	// to move the contents of the window
  	BRegion copyRegion(window->VisibleRegion());
-@@ -2537,6 +2804,22 @@ Desktop::ResizeWindowBy(Window* window, float x, float y)
+@@ -2537,6 +2817,22 @@ Desktop::ResizeWindowBy(Window* window, float x, float y)
  	BRegion background;
  	_RebuildClippingForAllWindows(background);
  
@@ -884,7 +911,7 @@ index 7494e2f4..7a63ea81 100644
  	// we just care for the region outside the window
  	previouslyOccupiedRegion.Exclude(&window->VisibleRegion());
  
-@@ -2676,6 +2959,11 @@ Desktop::RemoveWindow(Window *window)
+@@ -2676,6 +2972,11 @@ Desktop::RemoveWindow(Window *window)
  
  	LockAllWindows();
  
@@ -896,7 +923,7 @@ index 7494e2f4..7a63ea81 100644
  	// Drop our hold now: UnlockScreen() must not show a reused address.
  	fLockHiddenWindows.RemoveItem(window);
  
-@@ -2839,11 +3127,16 @@ Desktop::SetWindowLook(Window* window, window_look newLook)
+@@ -2839,11 +3140,16 @@ Desktop::SetWindowLook(Window* window, window_look newLook)
  	AutoWriteLocker _(fWindowLock);
  
  	BRegion dirty;
@@ -914,7 +941,7 @@ index 7494e2f4..7a63ea81 100644
  
  	NotifyWindowLookChanged(window, newLook);
  }
-@@ -2955,17 +3248,24 @@ Desktop::SetWindowFeel(Window* window, window_feel newFeel)
+@@ -2955,17 +3261,24 @@ Desktop::SetWindowFeel(Window* window, window_feel newFeel)
  void
  Desktop::SetWindowFlags(Window *window, uint32 newFlags)
  {
@@ -941,7 +968,7 @@ index 7494e2f4..7a63ea81 100644
  }
  
  
-@@ -2995,6 +3295,9 @@ Desktop::WindowAt(BPoint where)
+@@ -2995,6 +3308,9 @@ Desktop::WindowAt(BPoint where)
  		// Locked: only unlock windows are clickable.
  		if (fScreenLocked && !IsUnlockWindow(window))
  			continue;
@@ -951,7 +978,7 @@ index 7494e2f4..7a63ea81 100644
  		return window->StackedWindowAt(where);
  	}
  
-@@ -4502,6 +4805,13 @@ Desktop::_ShowWindow(Window* window, bool affectsOtherWindows)
+@@ -4502,6 +4818,13 @@ Desktop::_ShowWindow(Window* window, bool affectsOtherWindows)
  
  	BRegion dirty(window->VisibleRegion());
  
@@ -965,14 +992,14 @@ index 7494e2f4..7a63ea81 100644
  	if (!affectsOtherWindows) {
  		// everything that is now visible in the
  		// window needs a redraw, but other windows
-@@ -4541,10 +4851,58 @@ Desktop::_HideWindow(Window* window)
+@@ -4541,10 +4864,58 @@ Desktop::_HideWindow(Window* window)
  	_SetBackground(background);
  	_WindowChanged(window);
  
 +	if (window->IsLayerWindow()) {
 +		_BlendAgain(dirty);
 +		// (its tab and border were on the screen)
-+		if (window->Look() == B_NO_BORDER_WINDOW_LOOK)
++		if (window->Look() == B_NO_BORDER_WINDOW_LOOK && !window->IsWatched())
 +			return;
 +	}
 +
@@ -1024,7 +1051,7 @@ index 7494e2f4..7a63ea81 100644
  /*!	Updates the workspaces of all subset windows with regard to the
  	specified window.
  	If newIndex is not -1, it will move all subset windows that belong to
-@@ -4878,9 +5236,98 @@ Desktop::_RebuildClippingForAllWindows(BRegion& stillAvailableOnScreen)
+@@ -4878,9 +5249,98 @@ Desktop::_RebuildClippingForAllWindows(BRegion& stillAvailableOnScreen)
  			}
  
  			// that windows region is not available on screen anymore
@@ -1124,7 +1151,7 @@ index 7494e2f4..7a63ea81 100644
  }
  
  
-@@ -4890,9 +5337,23 @@ Desktop::_TriggerWindowRedrawing(BRegion& dirtyRegion, BRegion& exposeRegion)
+@@ -4890,9 +5350,27 @@ Desktop::_TriggerWindowRedrawing(BRegion& dirtyRegion, BRegion& exposeRegion)
  	// send redraw messages to all windows intersecting the dirty region
  	for (Window* window = CurrentWindows().LastWindow(); window != NULL;
  			window = window->PreviousWindow(fCurrentWorkspace)) {
@@ -1139,7 +1166,11 @@ index 7494e2f4..7a63ea81 100644
  			window->ProcessDirtyRegion(dirtyRegion, exposeRegion);
 +		else if (window->IsBorderedLayer()) {
 +			BRegion border;
-+			window->GetOpaqueRegion(border);
++			if (window->IsWatched()) {
++				window->GetBorderRegion(&border);
++				border.IntersectWith(&window->VisibleRegion());
++			} else
++				window->GetOpaqueRegion(border);
 +			border.IntersectWith(&dirtyRegion);
 +			if (border.CountRects() > 0) {
 +				BRegion expose(exposeRegion);
@@ -1150,7 +1181,7 @@ index 7494e2f4..7a63ea81 100644
  	}
  }
  
-@@ -4954,10 +5415,13 @@ Desktop::RebuildAndRedrawAfterWindowChange(Window* changedWindow,
+@@ -4954,10 +5432,13 @@ Desktop::RebuildAndRedrawAfterWindowChange(Window* changedWindow,
  			}
  
  			// that windows region is not available on screen anymore
@@ -1165,7 +1196,7 @@ index 7494e2f4..7a63ea81 100644
  	_SetBackground(stillAvailableOnScreen);
  	_WindowChanged(changedWindow);
  
-@@ -5354,6 +5818,11 @@ Desktop::_SetCurrentWorkspaceConfiguration()
+@@ -5354,6 +5835,11 @@ Desktop::_SetCurrentWorkspaceConfiguration()
  void
  Desktop::_SetWorkspace(int32 index, bool moveFocusWindow)
  {
@@ -1178,7 +1209,7 @@ index 7494e2f4..7a63ea81 100644
  
  	int32 previousIndex = fCurrentWorkspace;
 diff --git a/src/servers/app/Desktop.h b/src/servers/app/Desktop.h
-index 236bbd3d..4e88dfbe 100644
+index 236bbd3d..1bf15ebb 100644
 --- a/src/servers/app/Desktop.h
 +++ b/src/servers/app/Desktop.h
 @@ -28,6 +28,9 @@
@@ -1191,7 +1222,17 @@ index 236bbd3d..4e88dfbe 100644
  #include <ServerProtocolStructs.h>
  
  #include <PointerControlCore.h>
-@@ -241,6 +244,12 @@ public:
+@@ -97,6 +100,9 @@ class PowerManager;
+ class Desktop : public DesktopObservable, public MessageLooper,
+ 	public ScreenOwner {
+ public:
++			// AS_READ_WINDOW_PIXELS: a picture of the window of that server token
++			status_t			ReadWindowPixels(int32 token, uint8* bits, int32 bytesPerRow,
++									int32 maxWidth, int32 maxHeight, int32& width, int32& height);
+ 								Desktop(uid_t userID,
+ 									const char* targetScreen);
+ 	virtual						~Desktop();
+@@ -241,6 +247,12 @@ public:
  			void				ShowWindow(Window* window);
  			void				HideWindow(Window* window,
  									bool fromMinimize = false);
@@ -1204,12 +1245,17 @@ index 236bbd3d..4e88dfbe 100644
  			void				MinimizeWindow(Window* window, bool minimize);
  
  	// Screen lock: only the unlock team's windows stay visible. Request*
-@@ -413,6 +422,13 @@ private:
+@@ -413,6 +425,18 @@ private:
  			void				_NotifyAllWindows();
  			void				_RebuildClippingForAllWindows(
  									BRegion& stillAvailableOnScreen);
 +			void				_PublishLayers();
 +			void				_ShowAsItIs(Window* window);
++			// live thumbnails (WindowWatch.cpp part of LayerWindow.cpp)
++			bool				_StartWatching(Window* window, bool redraw = true);
++			void				_StopWatching(Window* window);
++	static	status_t			_WatchThread(void* data);
++			thread_id			fWatchThread = -1;
 +			void				_EndLamp(bool finishRestore);
 +			BPoint				_LampTarget(Window* window);
 +			void				_LayerStateChanged(Window* window,
@@ -1218,7 +1264,7 @@ index 236bbd3d..4e88dfbe 100644
  			void				_TriggerWindowRedrawing(
  									BRegion& dirtyRegion, BRegion& exposeRegion);
  			void				_SetBackground(BRegion& background);
-@@ -497,6 +513,8 @@ private:
+@@ -497,6 +521,8 @@ private:
  			BRWLocker			fWindowLock;
  
  			BRegion				fBackgroundRegion;
@@ -1969,10 +2015,10 @@ index 00000000..45a1849a
 +#endif	// EFFECTS_H
 diff --git a/src/servers/app/LayerWindow.cpp b/src/servers/app/LayerWindow.cpp
 new file mode 100644
-index 00000000..8a27d8ce
+index 00000000..44054943
 --- /dev/null
 +++ b/src/servers/app/LayerWindow.cpp
-@@ -0,0 +1,823 @@
+@@ -0,0 +1,1088 @@
 +/*
 + * Prototype: transparent ("layer") windows for the stateless V\OS app_server. See LayerWindow.h.
 + */
@@ -1999,6 +2045,7 @@ index 00000000..8a27d8ce
 +#include "DrawingEngine.h"
 +#include "Effects.h"
 +#include "ServerWindow.h"
++#include "View.h"
 +#include <WindowPrivate.h>
 +
 +#include "Desktop.h"
@@ -2486,6 +2533,12 @@ index 00000000..8a27d8ce
 +		return;
 +
 +	const bool wanted = WantsLayer(fOriginalFlags, fLook);
++	if (fWatched) {
++		// (a menu opening: the window takes a layer of its own now)
++		if (!wanted)
++			return;
++		EndWatch();
++	}
 +	if (wanted == IsLayerWindow() || fDesktop == NULL)
 +		return;
 +
@@ -2519,7 +2572,7 @@ index 00000000..8a27d8ce
 +bool
 +Window::IsBorderedLayer() const
 +{
-+	return IsLayerWindow() && fLook != B_NO_BORDER_WINDOW_LOOK
++	return IsLayerWindow() && (fWatched || fLook != B_NO_BORDER_WINDOW_LOOK)
 +		&& !effects_is_ghost(this);
 +}
 +
@@ -2527,7 +2580,8 @@ index 00000000..8a27d8ce
 +void
 +Window::GetOpaqueRegion(BRegion& region)
 +{
-+	if (!IsLayerWindow()) {
++	// (a watched window is as solid as it was)
++	if (!IsLayerWindow() || fWatched) {
 +		region = VisibleRegion();
 +		return;
 +	}
@@ -2542,7 +2596,7 @@ index 00000000..8a27d8ce
 +bool
 +Window::PassesMouseThrough(const BPoint& where) const
 +{
-+	if (fLayer == NULL || effects_is_ghost(this))
++	if (fLayer == NULL || effects_is_ghost(this) || fWatched)
 +		return false;
 +	// the tab and border always take the mouse
 +	if (IsBorderedLayer()) {
@@ -2644,11 +2698,15 @@ index 00000000..8a27d8ce
 +	layer.visible = VisibleRegion();
 +	if (IsBorderedLayer() && !effects_is_ghost(this)) {
 +		BRegion opaque;
-+		GetOpaqueRegion(opaque);
++		if (fWatched)
++			GetBorderRegion(&opaque);
++		else
++			GetOpaqueRegion(opaque);
 +		layer.visible.Exclude(&opaque);
 +	}
 +	layer.keepAlive = fLayer->store;
-+	layer.opacity = effects_is_ghost(this) ? effects_opacity() : 0;
++	// (the alpha of a watched window's pixels means nothing)
++	layer.opacity = effects_is_ghost(this) ? effects_opacity() : fWatched ? 255 : 0;
 +	layer.mesh = effects_mesh(this, fLayer->RectFor(fFrame));
 +}
 +
@@ -2679,12 +2737,14 @@ index 00000000..8a27d8ce
 +	surface->outBottom = rect.bottom - fFrame.bottom;
 +
 +	LayerStore& store = *surface->store;
++	if (pixels != NULL) {
 +	const int32 x = (int32)(pixelsRect.left - rect.left), y = (int32)(pixelsRect.top - rect.top);
 +	const size_t row = (size_t)(pixelsRect.IntegerWidth() + 1) * 4;
 +	for (int32 line = 0; line <= pixelsRect.IntegerHeight(); line++) {
 +		const size_t at = (size_t)(y + line) * store.stride + (size_t)x * 4;
 +		memcpy(store.bits + at, pixels + (size_t)line * stride, row);
 +		memcpy(store.shown + at, pixels + (size_t)line * stride, row);
++	}
 +	}
 +
 +	// a plane of its own would be on top of everything
@@ -2795,6 +2855,257 @@ index 00000000..8a27d8ce
 +	fContentRegionValid = false;
 +	fVisibleContentRegionValid = false;
 +	fEffectiveDrawingRegionValid = false;
++}
++
++
++// #pragma mark - a watched window (live thumbnails)
++
++
++// how long a window stays watched after the last request for its picture
++static const bigtime_t kWatchFor = 2000000;
++
++
++bool
++Window::BeginWatch(const uint8* pixels, uint32 stride, const BRect& pixelsRect)
++{
++	if (!BeginDragLayer(fFrame, pixels, stride, pixelsRect))
++		return false;
++	fWatched = true;
++	fWatchDrawn = false;
++	if (fCurrentWorkspace < 0)
++		_ClearVisibleRegion();
++	return true;
++}
++
++
++void
++Window::SetWatchDrawing(bool drawing)
++{
++	if (!IsHidden() || !fTopView.IsSet())
++		return;
++	fTopView->SetHidden(!drawing);
++	fEffectiveDrawingRegionValid = false;
++}
++
++
++void
++Window::EndWatch()
++{
++	if (!fWatched)
++		return;
++	SetWatchDrawing(false);
++	fWatched = false;
++	fWatchUntil = 0;
++	// (on the screen it keeps what it showed; elsewhere nothing is visible to copy)
++	EndDragLayer();
++}
++
++
++/*!	The pixels as the client last finished them, scaled down (never up) to fit, each pixel of the result the
++	average of up to 4 x 4 of the window. The caller holds all windows locked.
++*/
++status_t
++Window::ReadLayerPixels(uint8* bits, int32 bytesPerRow, int32 maxWidth, int32 maxHeight, int32& width,
++	int32& height)
++{
++	if (fLayer == NULL)
++		return B_NOT_SUPPORTED;
++	// (a window of another workspace is not described to the compositor, which is what keeps the size right)
++	_SyncLayer();
++	const std::shared_ptr<LayerStore> store = fLayer->store;
++	if (store == NULL || store->shown == NULL || store->width < 1 || store->height < 1)
++		return B_NOT_SUPPORTED;
++
++	const float scale = min_c(1.0f, min_c((float)maxWidth / store->width, (float)maxHeight / store->height));
++	width = max_c(1, (int32)(store->width * scale));
++	height = max_c(1, (int32)(store->height * scale));
++	const bool solid = fWatched || effects_is_ghost(this);
++
++	for (int32 y = 0; y < height; y++) {
++		const int32 top = (int64)y * store->height / height;
++		const int32 bottom = max_c(top + 1, (int32)((int64)(y + 1) * store->height / height));
++		const int32 downStep = max_c(1, (bottom - top) / 4);
++		uint8* out = bits + (size_t)y * bytesPerRow;
++		for (int32 x = 0; x < width; x++) {
++			const int32 left = (int64)x * store->width / width;
++			const int32 right = max_c(left + 1, (int32)((int64)(x + 1) * store->width / width));
++			const int32 acrossStep = max_c(1, (right - left) / 4);
++			uint32 sum[4] = {};
++			uint32 count = 0;
++			for (int32 sy = top; sy < bottom; sy += downStep) {
++				for (int32 sx = left; sx < right; sx += acrossStep) {
++					const uint8* pixel = store->shown + (size_t)sy * store->stride + (size_t)sx * 4;
++					for (int32 c = 0; c < 4; c++)
++						sum[c] += pixel[c];
++					count++;
++				}
++			}
++			for (int32 c = 0; c < 3; c++)
++				out[x * 4 + c] = sum[c] / count;
++			out[x * 4 + 3] = solid ? 255 : sum[3] / count;
++		}
++	}
++	return B_OK;
++}
++
++
++bool
++Desktop::_StartWatching(Window* window, bool redraw)
++{
++	WindowStack* stack = window->GetWindowStack();
++	if (window->IsOffscreenWindow() || (stack != NULL && stack->CountWindows() > 1)
++		|| window->ServerWindow()->IsDirectlyAccessing() || !layer_windows_enabled()
++		|| !composite_blends_on(HWInterface())) {
++		return false;
++	}
++
++	// what the screen shows of it now, to start with
++	UtilityBitmap* picture = NULL;
++	BRect bounds;
++	if (window->CurrentWorkspace() >= 0) {
++		BRegion visible(window->VisibleRegion());
++		BRegion frame(window->Frame());
++		visible.IntersectWith(&frame);
++		visible.IntersectWith(&fScreenRegion);
++		if (visible.CountRects() > 0) {
++			bounds = visible.Frame();
++			picture = new(std::nothrow) UtilityBitmap(bounds.OffsetToCopy(B_ORIGIN), B_RGBA32, 0);
++		}
++	}
++	bool seeded = false;
++	DrawingEngine* engine = GetDrawingEngine();
++	if (picture != NULL && picture->Bits() != NULL && engine->LockExclusiveAccess()) {
++		seeded = engine->ReadBitmap(picture, false, bounds) == B_OK;
++		engine->UnlockExclusiveAccess();
++	}
++	const bool began = window->BeginWatch(seeded ? picture->Bits() : NULL,
++		seeded ? picture->BytesPerRow() : 0, seeded ? bounds : BRect());
++	if (picture != NULL)
++		picture->ReleaseReference();
++	if (!began)
++		return false;
++
++	BRegion background;
++	_RebuildClippingForAllWindows(background);
++	// all of it, for the parts the screen did not have
++	if (redraw) {
++		BRegion all(window->Frame());
++		window->ProcessDirtyRegion(all, all);
++	}
++	BRegion shown(window->VisibleRegion());
++	_BlendAgain(shown);
++	return true;
++}
++
++
++//!	All windows locked.
++void
++Desktop::_StopWatching(Window* window)
++{
++	if (!window->IsWatched())
++		return;
++	window->EndWatch();
++	BRegion background;
++	_RebuildClippingForAllWindows(background);
++	BRegion shown(window->VisibleRegion());
++	if (shown.CountRects() > 0) {
++		// a redraw that was under way drew into the layer
++		window->ProcessDirtyRegion(shown, shown);
++		_BlendAgain(shown);
++	}
++}
++
++
++status_t
++Desktop::_WatchThread(void* data)
++{
++	Desktop* desktop = (Desktop*)data;
++	while (true) {
++		snooze(500000);
++		if (!desktop->LockAllWindows())
++			return B_OK;
++		bool watching = false;
++		const bigtime_t now = system_time();
++		for (Window* window = desktop->fAllWindows.FirstWindow(); window != NULL;
++				window = window->NextWindow(kAllWindowList)) {
++			if (!window->IsWatched())
++				continue;
++			if (window->IsHidden()) {
++				// minimized: its picture stays, and nothing is drawn meanwhile
++				if (window->WatchedUntil() >= now)
++					watching = true;
++				else
++					window->SetWatchDrawing(false);
++				continue;
++			}
++			if (window->WatchedUntil() < now)
++				desktop->_StopWatching(window);
++			else
++				watching = true;
++		}
++		if (!watching)
++			desktop->fWatchThread = -1;
++		desktop->UnlockAllWindows();
++		if (!watching)
++			return B_OK;
++	}
++}
++
++
++status_t
++Desktop::ReadWindowPixels(int32 token, uint8* bits, int32 bytesPerRow, int32 maxWidth, int32 maxHeight,
++	int32& width, int32& height)
++{
++	const bigtime_t giveUp = system_time() + 100000;
++	// only the request that sets the client drawing waits for it: a program that draws nothing must not
++	// make every request slow (the client holds its app_server link meanwhile)
++	bool started = false;
++	while (true) {
++		if (!LockAllWindows())
++			return B_NOT_ALLOWED;
++		Window* window = fAllWindows.FirstWindow();
++		while (window != NULL && window->ServerWindow()->ServerToken() != token)
++			window = window->NextWindow(kAllWindowList);
++
++		status_t status = B_OK;
++		bool wait = false;
++		if (window == NULL)
++			status = B_ENTRY_NOT_FOUND;
++		else if (window->IsHidden() && (!window->IsMinimized() || !window->IsWatched()))
++			status = B_NOT_SUPPORTED;
++		else if (!window->IsLayerWindow()) {
++			if (_StartWatching(window))
++				started = true;
++			else
++				status = B_NOT_SUPPORTED;
++		}
++
++		if (status == B_OK && window->IsWatched()) {
++			// a minimized window draws again from here on: all of it, once
++			if (window->IsHidden() && window->WatchedUntil() < system_time()) {
++				window->SetWatchedUntil(system_time() + kWatchFor);
++				window->SetWatchDrawing(true);
++				BRegion all(window->Frame());
++				window->ProcessDirtyRegion(all, all);
++				started = true;
++			}
++			window->SetWatchedUntil(system_time() + kWatchFor);
++			if (fWatchThread < 0) {
++				fWatchThread = spawn_thread(&_WatchThread, "watched windows", B_NORMAL_PRIORITY, this);
++				if (fWatchThread >= 0)
++					resume_thread(fWatchThread);
++			}
++			// a moment for the client to draw what was not on the screen
++			wait = started && !window->WatchDrawn() && system_time() < giveUp;
++		}
++		if (status == B_OK && !wait)
++			status = window->ReadLayerPixels(bits, bytesPerRow, maxWidth, maxHeight, width, height);
++		UnlockAllWindows();
++
++		if (!wait)
++			return status;
++		snooze(10000);
++	}
 +}
 diff --git a/src/servers/app/LayerWindow.h b/src/servers/app/LayerWindow.h
 new file mode 100644
@@ -2957,10 +3268,56 @@ index 00000000..7a4bfaae
 +
 +#endif	// LAYER_WINDOW_H
 diff --git a/src/servers/app/ServerApp.cpp b/src/servers/app/ServerApp.cpp
-index c72aa92d..3635c66a 100644
+index c72aa92d..71d850f6 100644
 --- a/src/servers/app/ServerApp.cpp
 +++ b/src/servers/app/ServerApp.cpp
-@@ -4053,6 +4053,30 @@ ServerApp::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
+@@ -646,6 +646,45 @@ ServerApp::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
+ 			break;
+ 		}
+ 
++		case 'RWpx':
++		{
++			// AS_READ_WINDOW_PIXELS (RenkuOS's request): a window's picture, scaled to fit, into the client's area.
++			// Never answers B_ERROR: the client takes that as an app_server without the request.
++			int32 token, bytesPerRow, maxWidth, maxHeight;
++			area_id clientArea;
++			link.Read<int32>(&token);
++			link.Read<area_id>(&clientArea);
++			link.Read<int32>(&bytesPerRow);
++			link.Read<int32>(&maxWidth);
++			status_t status = link.Read<int32>(&maxHeight);
++			int32 width = 0, height = 0;
++			area_info info;
++			if (status != B_OK || maxWidth < 1 || maxHeight < 1 || maxWidth > 2048 || maxHeight > 2048
++				|| bytesPerRow < maxWidth * 4 || bytesPerRow > 16384
++				|| get_area_info(clientArea, &info) != B_OK || info.team != fClientTeam
++				|| (size_t)info.size < (size_t)bytesPerRow * maxHeight) {
++				status = B_BAD_VALUE;
++			} else {
++				uint8* bits = NULL;
++				const area_id area = clone_area("window pixels", (void**)&bits, B_ANY_ADDRESS,
++					B_READ_AREA | B_WRITE_AREA, clientArea);
++				if (area < B_OK)
++					status = B_NOT_ALLOWED;
++				else {
++					status = fDesktop->ReadWindowPixels(token, bits, bytesPerRow, maxWidth, maxHeight, width,
++						height);
++					delete_area(area);
++				}
++			}
++			fLink.StartMessage(status);
++			if (status == B_OK) {
++				fLink.Attach<int32>(width);
++				fLink.Attach<int32>(height);
++			}
++			fLink.Flush();
++			break;
++		}
++
+ 		case AS_GET_WINDOW_LIST:
+ 		{
+ 			team_id team;
+@@ -4053,6 +4092,30 @@ ServerApp::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
  			break;
  		}
  
@@ -3017,7 +3374,7 @@ index 8421c54d..bb05cffe 100644
  
  			if (status == B_OK && !fWindow->IsOffscreenWindow())
 diff --git a/src/servers/app/Window.cpp b/src/servers/app/Window.cpp
-index 7565918b..80d8d720 100644
+index 7565918b..554ad549 100644
 --- a/src/servers/app/Window.cpp
 +++ b/src/servers/app/Window.cpp
 @@ -15,6 +15,7 @@
@@ -3061,7 +3418,31 @@ index 7565918b..80d8d720 100644
  	}
  	return fVisibleContentRegion;
  }
-@@ -1118,6 +1127,13 @@ Window::EnableUpdateRequests()
+@@ -530,6 +539,11 @@ Window::MoveBy(int32 x, int32 y, bool moveStack)
+ 		}
+ 	}
+ 
++	// A watched window draws on every workspace, and nothing else resizes its
++	// pixels there: they must fit before the client draws again.
++	if (IsWatched())
++		_SyncLayer();
++
+ 	// the desktop will take care of dirty regions
+ 
+ 	// dispatch a message to the client informing about the changed size
+@@ -597,6 +611,11 @@ Window::ResizeBy(int32 x, int32 y, BRegion* dirtyRegion, bool resizeStack)
+ 		}
+ 	}
+ 
++	// A watched window draws on every workspace, and nothing else resizes its
++	// pixels there: they must fit before the client draws again.
++	if (IsWatched())
++		_SyncLayer();
++
+ 	// send a message to the client informing about the changed size
+ 	BRect frame(Frame());
+ 	BMessage msg(B_WINDOW_RESIZED);
+@@ -1118,6 +1137,13 @@ Window::EnableUpdateRequests()
  	\param _clickTarget Set by the method to a value identifying the clicked
  		element. If not explicitly set, an invalid click target is assumed.
  */
@@ -3075,7 +3456,22 @@ index 7565918b..80d8d720 100644
  void
  Window::MouseDown(BMessage* message, BPoint where,
  	const ClickTarget& lastClickTarget, int32& clickCount,
-@@ -1518,6 +1534,7 @@ void
+@@ -1368,8 +1394,13 @@ Window::IsVisible() const
+ 	if (IsOffscreenWindow())
+ 		return true;
+ 
++	// (a minimized window draws while its picture is being asked for, and keeps the last one otherwise)
+ 	if (IsHidden())
+-		return false;
++		return IsWatched() && fWatchUntil > system_time();
++
++	// (on another workspace too: its picture is wanted)
++	if (IsWatched())
++		return true;
+ 
+ /*
+ 	if (fVisibleRegion.CountRects() == 0)
+@@ -1518,6 +1549,7 @@ void
  Window::SetLook(window_look look, BRegion* updateRegion)
  {
  	fLook = look;
@@ -3083,7 +3479,7 @@ index 7565918b..80d8d720 100644
  
  	fContentRegionValid = false;
  		// maybe a resize handle was added...
-@@ -1587,6 +1604,7 @@ Window::SetFlags(uint32 flags, BRegion* updateRegion)
+@@ -1587,6 +1619,7 @@ Window::SetFlags(uint32 flags, BRegion* updateRegion)
  	fFlags = flags & ValidWindowFlags(fFeel);
  	if (!IsNormal())
  		fFlags |= B_SAME_POSITION_IN_ALL_WORKSPACES;
@@ -3091,48 +3487,55 @@ index 7565918b..80d8d720 100644
  
  	if ((fFlags & B_SAME_POSITION_IN_ALL_WORKSPACES) != 0)
  		_PropagatePosition();
-@@ -2010,6 +2028,8 @@ Window::_TriggerContentRedraw(BRegion& dirty, const BRegion& expose)
+@@ -2010,7 +2043,11 @@ Window::_TriggerContentRedraw(BRegion& dirty, const BRegion& expose)
  			// the server background waits for the client's redraw
  			fExposeHold.Include(&expose);
  			_SetExposeHold();
-+			if (IsLayerWindow())
+-			fTopView->Draw(fDrawingEngine.Get(), &expose, &fContentRegion, true);
++			if (IsLayerWindow() && !(IsWatched() && IsHidden()))
 +				ClearLayerRegion(expose);
- 			fTopView->Draw(fDrawingEngine.Get(), &expose, &fContentRegion, true);
++			// (not over the picture a minimized window keeps: only the client draws there)
++			if (!(IsWatched() && IsHidden()))
++				fTopView->Draw(fDrawingEngine.Get(), &expose, &fContentRegion, true);
  			fDrawingEngine->SetCopyToFrontEnabled(copyToFrontEnabled);
  			fDrawingEngine->UnlockParallelAccess();
-@@ -2026,7 +2046,8 @@ void
+ 		}
+@@ -2026,7 +2063,8 @@ void
  Window::DrawExposedBorder(BRegion& dirty)
  {
  	::Decorator* decorator = Decorator();
 -	if (decorator == NULL || !IsVisible() || TopLayerStackWindow() != this)
 +	if (decorator == NULL || !IsVisible() || TopLayerStackWindow() != this
-+		|| effects_is_ghost(this))
++		|| effects_is_ghost(this) || fCurrentWorkspace < 0 || IsHidden())
  		return;
  
  	BRegion border;
-@@ -2060,7 +2081,8 @@ Window::_DrawBorder()
+@@ -2060,7 +2098,8 @@ Window::_DrawBorder()
  	// in respond to a REDRAW message having been received, the
  	// clipping lock is held for reading
  	::Decorator* decorator = Decorator();
 -	if (!decorator)
 +	// (the decorator draws to the screen, which a window dragged see-through does not own)
-+	if (!decorator || effects_is_ghost(this))
++	if (!decorator || effects_is_ghost(this) || ((fCurrentWorkspace < 0 || IsHidden()) && !IsOffscreenWindow()))
  		return;
  
  	// construct the region of the border that needs redrawing
-@@ -2224,6 +2246,11 @@ Window::BeginUpdate(BPrivate::PortLink& link)
+@@ -2224,7 +2263,13 @@ Window::BeginUpdate(BPrivate::PortLink& link)
  	fDrawingEngine->SetCopyToFrontEnabled(false);
  
  	if (fDrawingEngine->LockParallelAccess()) {
+-		fTopView->Draw(GetDrawingEngine(), dirty, &fContentRegion, true);
 +		// A layer window is cleared to transparent where the client draws
 +		// again, only now that the update holds the region back: cleared when
 +		// the client asked for the redraw, it was seen through for a moment.
-+		if (IsLayerWindow())
++		if (IsLayerWindow() && !(IsWatched() && IsHidden()))
 +			ClearLayerRegion(*dirty);
- 		fTopView->Draw(GetDrawingEngine(), dirty, &fContentRegion, true);
++		if (!(IsWatched() && IsHidden()))
++			fTopView->Draw(GetDrawingEngine(), dirty, &fContentRegion, true);
  
  		fDrawingEngine->UnlockParallelAccess();
-@@ -2268,6 +2295,13 @@ Window::EndUpdate()
+ 	} // else the background was cleared already
+@@ -2268,6 +2313,14 @@ Window::EndUpdate()
  		if (dirty)
  			dirty->IntersectWith(&VisibleContentRegion());
  
@@ -3141,12 +3544,13 @@ index 7565918b..80d8d720 100644
 +			BRegion drawn(fCurrentUpdateSession->DirtyRegion());
 +			drawn.OffsetBy(-(int32)fFrame.left, -(int32)fFrame.top);
 +			fLayer->store->Release(drawn);
++			fWatchDrawn = true;
 +		}
 +
  		// Publishing copies the render buffer; SetMode rebuilds it under
  		// the exclusive lock, so hold the parallel lock across it.
  		if (fDrawingEngine->LockParallelAccess()) {
-@@ -2433,7 +2467,7 @@ Window::DetachFromWindowStack(bool ownStackNeeded)
+@@ -2433,7 +2486,7 @@ Window::DetachFromWindowStack(bool ownStackNeeded)
  	Window* remainingTop = fCurrentStack->TopLayerWindow();
  	if (remainingTop != NULL) {
  		if (decorator != NULL)
@@ -3155,7 +3559,7 @@ index 7565918b..80d8d720 100644
  		// propagate focus to the decorator
  		remainingTop->SetFocus(remainingTop->IsFocus());
  		remainingTop->SetLook(remainingTop->Look(), NULL);
-@@ -2545,7 +2579,7 @@ Window::MoveToTopStackLayer()
+@@ -2545,7 +2598,7 @@ Window::MoveToTopStackLayer()
  	::Decorator* decorator = Decorator();
  	if (decorator == NULL)
  		return false;
@@ -3165,7 +3569,7 @@ index 7565918b..80d8d720 100644
  	decorator->SetTopTab(PositionInStack());
  	return fCurrentStack->MoveToTopLayer(this);
 diff --git a/src/servers/app/Window.h b/src/servers/app/Window.h
-index 0ec811a6..209edfb2 100644
+index 0ec811a6..31395d2d 100644
 --- a/src/servers/app/Window.h
 +++ b/src/servers/app/Window.h
 @@ -16,6 +16,8 @@
@@ -3186,7 +3590,7 @@ index 0ec811a6..209edfb2 100644
  class WorkspacesView;
  
  // TODO: move this into a proper place
-@@ -144,6 +148,27 @@ public:
+@@ -144,6 +148,43 @@ public:
  			View*				ViewAt(const BPoint& where);
  
  	virtual	bool				IsOffscreenWindow() const { return false; }
@@ -3205,6 +3609,22 @@ index 0ec811a6..209edfb2 100644
 +			bool				WantsLayer(uint32 originalFlags,
 +									window_look look) const;
 +			uint32				OriginalFlags() const { return fOriginalFlags; }
++			// Watched: its picture is asked for (hDesktop's live thumbnails). An ordinary window then has pixels of
++			// its own for its content, and goes on drawing them when covered or on another workspace.
++			bool				IsWatched() const { return fWatched; }
++			bool				BeginWatch(const uint8* pixels, uint32 stride, const BRect& pixelsRect);
++			void				EndWatch();
++			// (a window that is not on the screen any more: nothing to clip drawing to)
++			void				ForgetVisibleRegion() { _ClearVisibleRegion(); }
++			// hiding a window hides its views: a minimized one's draw (into its layer) only while asked for
++			void				SetWatchDrawing(bool drawing);
++			// a watched window's client has drawn all of it at least once
++			bool				WatchDrawn() const { return fWatchDrawn; }
++			void				SetWatchedUntil(bigtime_t until) { fWatchUntil = until; }
++			bigtime_t			WatchedUntil() const { return fWatchUntil; }
++			// the finished pixels, scaled to fit maxWidth x maxHeight
++			status_t			ReadLayerPixels(uint8* bits, int32 bytesPerRow, int32 maxWidth,
++									int32 maxHeight, int32& width, int32& height);
 +			// it does not take the mouse where it is (nearly) clear
 +			bool				PassesMouseThrough(const BPoint& where) const;
 +			// transparent black: the client draws its content again
@@ -3214,7 +3634,7 @@ index 0ec811a6..209edfb2 100644
  
  			void				GetEffectiveDrawingRegion(View* view,
  									BRegion& region);
-@@ -227,6 +252,7 @@ public:
+@@ -227,6 +268,7 @@ public:
  			void				CopyContents(BRegion* region,
  									int32 xOffset, int32 yOffset);
  
@@ -3222,7 +3642,18 @@ index 0ec811a6..209edfb2 100644
  			void				MouseDown(BMessage* message, BPoint where,
  									const ClickTarget& lastClickTarget,
  									int32& clickCount,
-@@ -433,6 +459,20 @@ protected:
+@@ -262,7 +304,9 @@ public:
+ 	inline	bool				IsMinimized() const { return fMinimized; }
+ 
+ 			void				SetCurrentWorkspace(int32 index)
+-									{ fCurrentWorkspace = index; fPriorWorkspace = index; }
++									{ fCurrentWorkspace = index; fPriorWorkspace = index;
++										if (index < 0 && IsWatched())
++											_ClearVisibleRegion(); }
+ 			int32				CurrentWorkspace() const
+ 									{ return fCurrentWorkspace; }
+ 			bool				IsVisible() const;
+@@ -433,6 +477,26 @@ protected:
  								fWindowBehaviour;
  			ObjectDeleter<View>	fTopView;
  			::ServerWindow*		fWindow;
@@ -3230,6 +3661,12 @@ index 0ec811a6..209edfb2 100644
 +			std::unique_ptr<LayerSurface> fLayer;
 +			ObjectDeleter<DrawingEngine> fScreenEngine;
 +			void				_UpdateLayer();
++			void				_ClearVisibleRegion()
++									{ fVisibleRegion.MakeEmpty(); fVisibleContentRegionValid = false;
++										fEffectiveDrawingRegionValid = false; }
++			bool				fWatched = false;
++			bool				fWatchDrawn = false;
++			bigtime_t			fWatchUntil = 0;
 +			void				_SyncLayer();
 +public:
 +			// while dragged see-through (Effects.h)

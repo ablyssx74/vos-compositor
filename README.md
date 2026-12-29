@@ -54,6 +54,8 @@ Limits
   tested in a QEMU VM and on NVIDIA hardware.
   0.1.0-17: see-through content in windows with a tab; a window partly off screen is no longer cut off while it is
   dragged see-through; tested in a QEMU VM and on the author's system.
+  0.1.0-18: hDesktop (1.4.37-44 or newer) shows live window previews, also of covered and minimized windows and of
+  windows on other workspaces; tested in a QEMU VM and on the author's system.
   Prototype. Tested in a QEMU VM and on real hardware (NVIDIA, two monitors). Not tested: rotated panels. For Debian trixie only: the forky (`testing`) images have other libraries, and the package refuses to install there. After an
   image/system upgrade the installed
   app_server may no longer match the system's libbe: install the vos-compositor built for that version (or remove it).

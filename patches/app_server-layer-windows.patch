@@ -2015,10 +2015,10 @@ index 00000000..45a1849a
 +#endif	// EFFECTS_H
 diff --git a/src/servers/app/LayerWindow.cpp b/src/servers/app/LayerWindow.cpp
 new file mode 100644
-index 00000000..44054943
+index 00000000..7bcf7584
 --- /dev/null
 +++ b/src/servers/app/LayerWindow.cpp
-@@ -0,0 +1,1088 @@
+@@ -0,0 +1,1159 @@
 +/*
 + * Prototype: transparent ("layer") windows for the stateless V\OS app_server. See LayerWindow.h.
 + */
@@ -2863,6 +2863,51 @@ index 00000000..44054943
 +
 +// how long a window stays watched after the last request for its picture
 +static const bigtime_t kWatchFor = 2000000;
++// A minimized window draws all the time while watched, unless its drawing takes a large part of a core (a
++// browser repainting its whole window): then it draws in turns, each beginning with all of it.
++static const bigtime_t kWatchDraws = 30000;
++static const bigtime_t kWatchRests = 170000;
++// (a redraw under way is waited for, but not for ever)
++static const bigtime_t kWatchDrawsAtMost = 200000;
++// how long the window's thread is timed, and the share of one core that is too much
++static const bigtime_t kWatchTimes = 500000;
++static const float kWatchCostly = 0.25f;
++
++
++//!	The processor time a thread of this program has used.
++static bigtime_t
++thread_time(thread_id thread)
++{
++	char path[64];
++	snprintf(path, sizeof(path), "/proc/self/task/%d/stat", (int)thread);
++	FILE* file = fopen(path, "r");
++	if (file == NULL)
++		return -1;
++	char line[512];
++	const char* rest = fgets(line, sizeof(line), file) != NULL ? strrchr(line, ')') : NULL;
++	fclose(file);
++	unsigned long user = 0, system = 0;
++	if (rest == NULL || sscanf(rest + 1, " %*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %lu %lu", &user, &system) != 2)
++		return -1;
++	return (bigtime_t)(user + system) * 1000000 / sysconf(_SC_CLK_TCK);
++}
++
++
++bool
++Window::IsCostlyToWatch()
++{
++	if (fWatchCostly)
++		return true;
++	const bigtime_t now = system_time();
++	if (fWatchTimed != 0 && now - fWatchTimed < kWatchTimes)
++		return false;
++	const bigtime_t used = thread_time(ServerWindow()->Thread());
++	if (fWatchTimed != 0 && used >= 0 && fWatchThreadTime >= 0)
++		fWatchCostly = used - fWatchThreadTime > (now - fWatchTimed) * kWatchCostly;
++	fWatchTimed = now;
++	fWatchThreadTime = used;
++	return fWatchCostly;
++}
 +
 +
 +bool
@@ -2872,6 +2917,7 @@ index 00000000..44054943
 +		return false;
 +	fWatched = true;
 +	fWatchDrawn = false;
++	fWatchDrawing = false;
 +	if (fCurrentWorkspace < 0)
 +		_ClearVisibleRegion();
 +	return true;
@@ -2885,6 +2931,10 @@ index 00000000..44054943
 +		return;
 +	fTopView->SetHidden(!drawing);
 +	fEffectiveDrawingRegionValid = false;
++	fWatchDrawing = drawing;
++	fWatchPhaseAt = system_time();
++	if (drawing)
++		fWatchTimed = 0;
 +}
 +
 +
@@ -2896,6 +2946,8 @@ index 00000000..44054943
 +	SetWatchDrawing(false);
 +	fWatched = false;
 +	fWatchUntil = 0;
++	fWatchDrawing = false;
++	fWatchCostly = false;
 +	// (on the screen it keeps what it showed; elsewhere nothing is visible to copy)
 +	EndDragLayer();
 +}
@@ -3020,8 +3072,10 @@ index 00000000..44054943
 +Desktop::_WatchThread(void* data)
 +{
 +	Desktop* desktop = (Desktop*)data;
++	bigtime_t wait = 100000;
 +	while (true) {
-+		snooze(500000);
++		snooze(wait);
++		wait = 100000;
 +		if (!desktop->LockAllWindows())
 +			return B_OK;
 +		bool watching = false;
@@ -3031,11 +3085,28 @@ index 00000000..44054943
 +			if (!window->IsWatched())
 +				continue;
 +			if (window->IsHidden()) {
-+				// minimized: its picture stays, and nothing is drawn meanwhile
-+				if (window->WatchedUntil() >= now)
-+					watching = true;
-+				else
++				// minimized: its picture stays, and it draws only while that is asked for
++				if (window->WatchedUntil() < now) {
 +					window->SetWatchDrawing(false);
++					continue;
++				}
++				watching = true;
++				if (window->WatchDrawing() && !window->IsCostlyToWatch())
++					continue;
++				bigtime_t turn = window->WatchDrawing() ? kWatchDraws : kWatchRests;
++				if (window->WatchDrawing() && window->IsUpdating())
++					turn = kWatchDrawsAtMost;
++				if (now - window->WatchPhaseAt() >= turn) {
++					const bool draws = !window->WatchDrawing();
++					window->SetWatchDrawing(draws);
++					if (draws) {
++						BRegion all(window->Frame());
++						window->ProcessDirtyRegion(all, all);
++					}
++					turn = draws ? kWatchDraws : kWatchRests;
++				} else
++					turn -= now - window->WatchPhaseAt();
++				wait = max_c(5000, min_c(wait, turn));
 +				continue;
 +			}
 +			if (window->WatchedUntil() < now)
@@ -3374,7 +3445,7 @@ index 8421c54d..bb05cffe 100644
  
  			if (status == B_OK && !fWindow->IsOffscreenWindow())
 diff --git a/src/servers/app/Window.cpp b/src/servers/app/Window.cpp
-index 7565918b..554ad549 100644
+index 7565918b..3daf1716 100644
 --- a/src/servers/app/Window.cpp
 +++ b/src/servers/app/Window.cpp
 @@ -15,6 +15,7 @@
@@ -3463,7 +3534,7 @@ index 7565918b..554ad549 100644
 +	// (a minimized window draws while its picture is being asked for, and keeps the last one otherwise)
  	if (IsHidden())
 -		return false;
-+		return IsWatched() && fWatchUntil > system_time();
++		return IsWatched() && fWatchDrawing && fWatchUntil > system_time();
 +
 +	// (on another workspace too: its picture is wanted)
 +	if (IsWatched())
@@ -3569,7 +3640,7 @@ index 7565918b..554ad549 100644
  	decorator->SetTopTab(PositionInStack());
  	return fCurrentStack->MoveToTopLayer(this);
 diff --git a/src/servers/app/Window.h b/src/servers/app/Window.h
-index 0ec811a6..31395d2d 100644
+index 0ec811a6..d99f0c17 100644
 --- a/src/servers/app/Window.h
 +++ b/src/servers/app/Window.h
 @@ -16,6 +16,8 @@
@@ -3590,7 +3661,7 @@ index 0ec811a6..31395d2d 100644
  class WorkspacesView;
  
  // TODO: move this into a proper place
-@@ -144,6 +148,43 @@ public:
+@@ -144,6 +148,49 @@ public:
  			View*				ViewAt(const BPoint& where);
  
  	virtual	bool				IsOffscreenWindow() const { return false; }
@@ -3620,6 +3691,12 @@ index 0ec811a6..31395d2d 100644
 +			void				SetWatchDrawing(bool drawing);
 +			// a watched window's client has drawn all of it at least once
 +			bool				WatchDrawn() const { return fWatchDrawn; }
++								// (a minimized one: whether it draws just now, and since when)
++			bool				WatchDrawing() const { return fWatchDrawing; }
++			bigtime_t			WatchPhaseAt() const { return fWatchPhaseAt; }
++			bool				IsUpdating() const { return fInUpdate; }
++								// whether drawing it takes so much that it has to be drawn in turns
++			bool				IsCostlyToWatch();
 +			void				SetWatchedUntil(bigtime_t until) { fWatchUntil = until; }
 +			bigtime_t			WatchedUntil() const { return fWatchUntil; }
 +			// the finished pixels, scaled to fit maxWidth x maxHeight
@@ -3634,7 +3711,7 @@ index 0ec811a6..31395d2d 100644
  
  			void				GetEffectiveDrawingRegion(View* view,
  									BRegion& region);
-@@ -227,6 +268,7 @@ public:
+@@ -227,6 +274,7 @@ public:
  			void				CopyContents(BRegion* region,
  									int32 xOffset, int32 yOffset);
  
@@ -3642,7 +3719,7 @@ index 0ec811a6..31395d2d 100644
  			void				MouseDown(BMessage* message, BPoint where,
  									const ClickTarget& lastClickTarget,
  									int32& clickCount,
-@@ -262,7 +304,9 @@ public:
+@@ -262,7 +310,9 @@ public:
  	inline	bool				IsMinimized() const { return fMinimized; }
  
  			void				SetCurrentWorkspace(int32 index)
@@ -3653,7 +3730,7 @@ index 0ec811a6..31395d2d 100644
  			int32				CurrentWorkspace() const
  									{ return fCurrentWorkspace; }
  			bool				IsVisible() const;
-@@ -433,6 +477,26 @@ protected:
+@@ -433,6 +483,31 @@ protected:
  								fWindowBehaviour;
  			ObjectDeleter<View>	fTopView;
  			::ServerWindow*		fWindow;
@@ -3667,6 +3744,11 @@ index 0ec811a6..31395d2d 100644
 +			bool				fWatched = false;
 +			bool				fWatchDrawn = false;
 +			bigtime_t			fWatchUntil = 0;
++			bool				fWatchDrawing = false;
++			bigtime_t			fWatchPhaseAt = 0;
++			bool				fWatchCostly = false;
++			bigtime_t			fWatchTimed = 0;
++			bigtime_t			fWatchThreadTime = 0;
 +			void				_SyncLayer();
 +public:
 +			// while dragged see-through (Effects.h)

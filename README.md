@@ -61,6 +61,8 @@ Limits
   preview is shown; tested in a QEMU VM and on the author's system.
   0.1.0-20: the effects also act on GLTeapot and on see-through windows such as Terminology's; tested in a QEMU VM and
   on the author's system.
+  0.1.0-21: no more wallpaper twinkling through the Deskbar (pixels under translucent lines in see-through windows are
+  opaque again); tested in a QEMU VM and on the author's system.
   Prototype. Tested in a QEMU VM and on real hardware (NVIDIA, two monitors). Not tested: rotated panels. For Debian trixie only: the forky (`testing`) images have other libraries, and the package refuses to install there. After an
   image/system upgrade the installed
   app_server may no longer match the system's libbe: install the vos-compositor built for that version (or remove it).

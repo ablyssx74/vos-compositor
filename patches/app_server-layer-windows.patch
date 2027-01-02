@@ -535,7 +535,7 @@ index 7f75df4e..615e4d2a 100644
  		PictureBoundingBoxPlayer.cpp
  		ProfileMessageSupport.cpp
 diff --git a/src/servers/app/Desktop.cpp b/src/servers/app/Desktop.cpp
-index 7494e2f4..24ca363b 100644
+index 7494e2f4..e35bd15d 100644
 --- a/src/servers/app/Desktop.cpp
 +++ b/src/servers/app/Desktop.cpp
 @@ -33,6 +33,7 @@
@@ -837,7 +837,7 @@ index 7494e2f4..24ca363b 100644
  
  	// stop direct frame buffer access
  	bool direct = false;
-@@ -2431,6 +2667,50 @@ Desktop::MoveWindowBy(Window* window, float x, float y, int32 workspace)
+@@ -2431,6 +2667,51 @@ Desktop::MoveWindowBy(Window* window, float x, float y, int32 workspace)
  	BRegion background;
  	_RebuildClippingForAllWindows(background);
  
@@ -867,7 +867,8 @@ index 7494e2f4..24ca363b 100644
 +		newDirtyRegion.Include(&window->VisibleRegion());
 +		_SetBackground(background);
 +		_WindowChanged(window);
-+		_BlendAgain(newDirtyRegion);
++		// (a window dragged with effects is a picture: nothing was drawn)
++		_BlendAgain(newDirtyRegion, effects_is_ghost(window));
 +		// (what comes back from beyond the screen's left or top edge is drawn now)
 +		{
 +			BRegion appeared(window->VisibleContentRegion());
@@ -888,7 +889,7 @@ index 7494e2f4..24ca363b 100644
  	// construct the region that is possible to be blitted
  	// to move the contents of the window
  	BRegion copyRegion(window->VisibleRegion());
-@@ -2537,6 +2817,22 @@ Desktop::ResizeWindowBy(Window* window, float x, float y)
+@@ -2537,6 +2818,22 @@ Desktop::ResizeWindowBy(Window* window, float x, float y)
  	BRegion background;
  	_RebuildClippingForAllWindows(background);
  
@@ -911,7 +912,7 @@ index 7494e2f4..24ca363b 100644
  	// we just care for the region outside the window
  	previouslyOccupiedRegion.Exclude(&window->VisibleRegion());
  
-@@ -2676,6 +2972,11 @@ Desktop::RemoveWindow(Window *window)
+@@ -2676,6 +2973,11 @@ Desktop::RemoveWindow(Window *window)
  
  	LockAllWindows();
  
@@ -923,7 +924,7 @@ index 7494e2f4..24ca363b 100644
  	// Drop our hold now: UnlockScreen() must not show a reused address.
  	fLockHiddenWindows.RemoveItem(window);
  
-@@ -2839,11 +3140,16 @@ Desktop::SetWindowLook(Window* window, window_look newLook)
+@@ -2839,11 +3141,16 @@ Desktop::SetWindowLook(Window* window, window_look newLook)
  	AutoWriteLocker _(fWindowLock);
  
  	BRegion dirty;
@@ -941,7 +942,7 @@ index 7494e2f4..24ca363b 100644
  
  	NotifyWindowLookChanged(window, newLook);
  }
-@@ -2955,17 +3261,24 @@ Desktop::SetWindowFeel(Window* window, window_feel newFeel)
+@@ -2955,17 +3262,24 @@ Desktop::SetWindowFeel(Window* window, window_feel newFeel)
  void
  Desktop::SetWindowFlags(Window *window, uint32 newFlags)
  {
@@ -968,7 +969,7 @@ index 7494e2f4..24ca363b 100644
  }
  
  
-@@ -2995,6 +3308,9 @@ Desktop::WindowAt(BPoint where)
+@@ -2995,6 +3309,9 @@ Desktop::WindowAt(BPoint where)
  		// Locked: only unlock windows are clickable.
  		if (fScreenLocked && !IsUnlockWindow(window))
  			continue;
@@ -978,7 +979,7 @@ index 7494e2f4..24ca363b 100644
  		return window->StackedWindowAt(where);
  	}
  
-@@ -4502,6 +4818,13 @@ Desktop::_ShowWindow(Window* window, bool affectsOtherWindows)
+@@ -4502,6 +4819,13 @@ Desktop::_ShowWindow(Window* window, bool affectsOtherWindows)
  
  	BRegion dirty(window->VisibleRegion());
  
@@ -992,7 +993,7 @@ index 7494e2f4..24ca363b 100644
  	if (!affectsOtherWindows) {
  		// everything that is now visible in the
  		// window needs a redraw, but other windows
-@@ -4541,10 +4864,58 @@ Desktop::_HideWindow(Window* window)
+@@ -4541,10 +4865,61 @@ Desktop::_HideWindow(Window* window)
  	_SetBackground(background);
  	_WindowChanged(window);
  
@@ -1036,13 +1037,16 @@ index 7494e2f4..24ca363b 100644
 +	\a region. Nothing below them changed, so nothing is drawn again.
 +*/
 +void
-+Desktop::_BlendAgain(const BRegion& region)
++Desktop::_BlendAgain(const BRegion& region, bool layersOnly)
 +{
 +	::HWInterface* screen = HWInterface();
 +	if (screen == NULL || region.CountRects() == 0)
 +		return;
 +	if (screen->LockParallelAccess()) {
-+		screen->InvalidateRegion(region);
++		if (layersOnly)
++			screen->RecomposeRegion(region);
++		else
++			screen->InvalidateRegion(region);
 +		screen->UnlockParallelAccess();
 +	}
 +}
@@ -1051,7 +1055,7 @@ index 7494e2f4..24ca363b 100644
  /*!	Updates the workspaces of all subset windows with regard to the
  	specified window.
  	If newIndex is not -1, it will move all subset windows that belong to
-@@ -4878,9 +5249,98 @@ Desktop::_RebuildClippingForAllWindows(BRegion& stillAvailableOnScreen)
+@@ -4878,9 +5253,103 @@ Desktop::_RebuildClippingForAllWindows(BRegion& stillAvailableOnScreen)
  			}
  
  			// that windows region is not available on screen anymore
@@ -1133,8 +1137,13 @@ index 7494e2f4..24ca363b 100644
 +		if (i < fPublishedLayers.size())
 +			changed.Include(&fPublishedLayers[i].second);
 +	}
++	// (a drag's effects moving the same layers about: nothing was drawn)
++	bool sameLayers = effects_ghost(this) != NULL
++		&& published.size() == fPublishedLayers.size();
++	for (size_t i = 0; sameLayers && i < published.size(); i++)
++		sameLayers = published[i].first == fPublishedLayers[i].first;
 +	fPublishedLayers.swap(published);
-+	_BlendAgain(changed);
++	_BlendAgain(changed, sameLayers);
 +	if (pouring) {
 +		BRegion dirty(poured);
 +		effects_lamp_swap_drawn(dirty);
@@ -1146,12 +1155,12 @@ index 7494e2f4..24ca363b 100644
 +		BRegion dirty(bent);
 +		effects_swap_drawn(dirty);
 +		dirty.Include(&bent);
-+		_BlendAgain(dirty);
++		_BlendAgain(dirty, true);
 +	}
  }
  
  
-@@ -4890,9 +5350,27 @@ Desktop::_TriggerWindowRedrawing(BRegion& dirtyRegion, BRegion& exposeRegion)
+@@ -4890,9 +5359,27 @@ Desktop::_TriggerWindowRedrawing(BRegion& dirtyRegion, BRegion& exposeRegion)
  	// send redraw messages to all windows intersecting the dirty region
  	for (Window* window = CurrentWindows().LastWindow(); window != NULL;
  			window = window->PreviousWindow(fCurrentWorkspace)) {
@@ -1181,7 +1190,7 @@ index 7494e2f4..24ca363b 100644
  	}
  }
  
-@@ -4954,10 +5432,13 @@ Desktop::RebuildAndRedrawAfterWindowChange(Window* changedWindow,
+@@ -4954,10 +5441,13 @@ Desktop::RebuildAndRedrawAfterWindowChange(Window* changedWindow,
  			}
  
  			// that windows region is not available on screen anymore
@@ -1196,7 +1205,7 @@ index 7494e2f4..24ca363b 100644
  	_SetBackground(stillAvailableOnScreen);
  	_WindowChanged(changedWindow);
  
-@@ -5354,6 +5835,11 @@ Desktop::_SetCurrentWorkspaceConfiguration()
+@@ -5354,6 +5844,11 @@ Desktop::_SetCurrentWorkspaceConfiguration()
  void
  Desktop::_SetWorkspace(int32 index, bool moveFocusWindow)
  {
@@ -1209,7 +1218,7 @@ index 7494e2f4..24ca363b 100644
  
  	int32 previousIndex = fCurrentWorkspace;
 diff --git a/src/servers/app/Desktop.h b/src/servers/app/Desktop.h
-index 236bbd3d..1bf15ebb 100644
+index 236bbd3d..d214fc2c 100644
 --- a/src/servers/app/Desktop.h
 +++ b/src/servers/app/Desktop.h
 @@ -28,6 +28,9 @@
@@ -1245,7 +1254,7 @@ index 236bbd3d..1bf15ebb 100644
  			void				MinimizeWindow(Window* window, bool minimize);
  
  	// Screen lock: only the unlock team's windows stay visible. Request*
-@@ -413,6 +425,18 @@ private:
+@@ -413,6 +425,19 @@ private:
  			void				_NotifyAllWindows();
  			void				_RebuildClippingForAllWindows(
  									BRegion& stillAvailableOnScreen);
@@ -1260,11 +1269,12 @@ index 236bbd3d..1bf15ebb 100644
 +			BPoint				_LampTarget(Window* window);
 +			void				_LayerStateChanged(Window* window,
 +									const BRegion& before);
-+			void				_BlendAgain(const BRegion& region);
++			void				_BlendAgain(const BRegion& region,
++									bool layersOnly = false);
  			void				_TriggerWindowRedrawing(
  									BRegion& dirtyRegion, BRegion& exposeRegion);
  			void				_SetBackground(BRegion& background);
-@@ -497,6 +521,8 @@ private:
+@@ -497,6 +522,8 @@ private:
  			BRWLocker			fWindowLock;
  
  			BRegion				fBackgroundRegion;
@@ -4128,7 +4138,7 @@ index 8b1be24f..a3ccdc2f 100644
  	if (drawCursor) {
  		ServerCursorReference cursorRef = fGraphicsCard->Cursor();
 diff --git a/src/servers/app/drawing/HWInterface.h b/src/servers/app/drawing/HWInterface.h
-index 67d6f00a..9ac418d1 100644
+index 67d6f00a..1a9d51b1 100644
 --- a/src/servers/app/drawing/HWInterface.h
 +++ b/src/servers/app/drawing/HWInterface.h
 @@ -21,7 +21,9 @@
@@ -4182,6 +4192,17 @@ index 67d6f00a..9ac418d1 100644
  	// overlay support
  	virtual overlay_token		AcquireOverlayChannel();
  	virtual void				ReleaseOverlayChannel(overlay_token token);
+@@ -272,6 +301,10 @@ public:
+ 
+ 	// Invalidate is used for scheduling an area for updating
+ 	virtual	status_t			InvalidateRegion(const BRegion& region);
++	// Only the transparent windows moved or bent: nothing drawn changed, so
++	// there is nothing to copy, the screen is only blended again.
++	virtual	void				RecomposeRegion(const BRegion& region)
++									{ InvalidateRegion(region); }
+ 	virtual	status_t			Invalidate(const BRect& frame);
+ 	// Publishing copies a finished region of the drawing buffer to what
+ 	// the output shows; drawing threads call it, never the output thread.
 diff --git a/src/servers/app/drawing/LayerMesh.h b/src/servers/app/drawing/LayerMesh.h
 new file mode 100644
 index 00000000..29ddbdee
@@ -4318,7 +4339,7 @@ index e387bf65..c5d9641d 100644
  		t += 4;
  		s += 4;
 diff --git a/src/servers/app/drawing/interface/linux/drm/DrmHWInterface.cpp b/src/servers/app/drawing/interface/linux/drm/DrmHWInterface.cpp
-index 3c68563a..d14a66e2 100644
+index 3c68563a..937af7b8 100644
 --- a/src/servers/app/drawing/interface/linux/drm/DrmHWInterface.cpp
 +++ b/src/servers/app/drawing/interface/linux/drm/DrmHWInterface.cpp
 @@ -5,12 +5,14 @@
@@ -4808,8 +4829,29 @@ index 3c68563a..d14a66e2 100644
  		_AddDamage(region);
  		_Wake();
  		return B_OK;
+@@ -6085,6 +6479,20 @@ DrmHWInterface::CopyBackToFront(const BRegion& region)
+ }
+ 
+ 
++void
++DrmHWInterface::RecomposeRegion(const BRegion& region)
++{
++	if (!fPageFlipEnabled) {
++		InvalidateRegion(region);
++		return;
++	}
++	if (region.CountRects() == 0)
++		return;
++	_AddDamage(region);
++	_Wake();
++}
++
++
+ void
+ DrmHWInterface::_DisableHardwareCursor()
+ {
 diff --git a/src/servers/app/drawing/interface/linux/drm/DrmHWInterface.h b/src/servers/app/drawing/interface/linux/drm/DrmHWInterface.h
-index 6c687aed..fcb3d93a 100644
+index 6c687aed..e2f20326 100644
 --- a/src/servers/app/drawing/interface/linux/drm/DrmHWInterface.h
 +++ b/src/servers/app/drawing/interface/linux/drm/DrmHWInterface.h
 @@ -337,6 +337,7 @@ private:
@@ -4820,7 +4862,15 @@ index 6c687aed..fcb3d93a 100644
  								DrmHWInterface();
  	virtual						~DrmHWInterface();
  
-@@ -644,6 +645,18 @@ private:
+@@ -405,6 +406,7 @@ public:
+ 
+ 	virtual	status_t			CopyBackToFront(const BRect& frame);
+ 	virtual	status_t			CopyBackToFront(const BRegion& region);
++	virtual	void				RecomposeRegion(const BRegion& region);
+ 
+ 	virtual	void				SetCursor(ServerCursor* cursor);
+ 	virtual	void				SetCursorVisible(bool visible);
+@@ -644,6 +646,18 @@ private:
  									const BRect& frame, int32 orientation,
  									int32 reflection);
  
@@ -4839,7 +4889,7 @@ index 6c687aed..fcb3d93a 100644
  			// srcBg and area are the output's own; origin is where the
  			// output sits on the desktop.
  			void				_BlendCursor(RenderingBuffer* srcBg,
-@@ -817,6 +830,9 @@ private:
+@@ -817,6 +831,9 @@ private:
  			// held across a LockExclusiveAccess: the flip handler runs on
  			// the event thread and must not block on the mode lock, which
  			// SetMode() holds while it waits for that very handler.
